@@ -137,6 +137,28 @@ TEST_CASE("Clearing host dialogs removes every dialog and resumes input",
   REQUIRE(state.gamepad.buttons & X_INPUT_GAMEPAD_A);
 }
 
+TEST_CASE("Key repeats cannot rearm controls after an input reset",
+          "[kbm][lifecycle][repeat]") {
+  DriverFixture fixture;
+  fixture.window.Key(ui::VirtualKey::kSpace, true);
+  REQUIRE(fixture.State().gamepad.buttons & X_INPUT_GAMEPAD_A);
+  SECTION("host UI reset") {
+    fixture.driver.SetHostInputSuspended(true);
+    fixture.driver.SetHostInputSuspended(false);
+  }
+  SECTION("focus reset") {
+    fixture.window.SetFocused(false);
+    fixture.window.SetFocused(true);
+  }
+  fixture.window.Key(ui::VirtualKey::kSpace, true, true);
+  REQUIRE(fixture.State().gamepad.buttons == 0);
+  fixture.window.Key(ui::VirtualKey::kSpace, false);
+  fixture.window.Key(ui::VirtualKey::kSpace, true);
+  REQUIRE(fixture.State().gamepad.buttons & X_INPUT_GAMEPAD_A);
+  fixture.window.Key(ui::VirtualKey::kSpace, true, true);
+  REQUIRE(fixture.State().gamepad.buttons & X_INPUT_GAMEPAD_A);
+}
+
 TEST_CASE("KBM overlay remains passive after the last host dialog closes",
           "[kbm][lifecycle][overlay]") {
   DriverFixture fixture;

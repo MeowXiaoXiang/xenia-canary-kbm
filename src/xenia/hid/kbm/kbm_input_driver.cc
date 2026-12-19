@@ -565,6 +565,11 @@ void KbmInputDriver::OnKey(ui::KeyEvent& e, bool is_down) {
     return;
   }
   const KbmInputCode input_code = ToKbmInputCode(e);
+  // A repeat queued across a focus or UI reset isn't a new press.
+  if (is_down && e.prev_state() &&
+      !GetInputStateSnapshot().IsPressed(input_code)) {
+    return;
+  }
   const bool is_modifier = IsModifierInputCode(input_code);
   SetInputPressed(input_code, is_down);
   SetInputCapsLock(e.is_capital_pressed());
