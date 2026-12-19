@@ -79,7 +79,7 @@ class ImGuiDrawer : public WindowInputListener, public UIDrawer {
 
   void Draw(UIDrawContext& ui_draw_context) override;
 
-  void ClearDialogs();
+  void ClearDialogs(ImGuiDialog* keep_dialog = nullptr);
   void EnableNotifications(bool enable) { are_notifications_enabled_ = enable; }
 
   std::unique_ptr<ImmediateTexture> LoadImGuiIcon(

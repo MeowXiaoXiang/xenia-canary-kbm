@@ -874,11 +874,15 @@ void ImGuiDrawer::Draw(UIDrawContext& ui_draw_context) {
   }
 }
 
-void ImGuiDrawer::ClearDialogs() {
+void ImGuiDrawer::ClearDialogs(ImGuiDialog* keep_dialog) {
   size_t dialog_loop = 0;
 
   while (dialog_loop < dialogs_.size()) {
-    RemoveDialog(dialogs_[dialog_loop++]);
+    if (dialogs_[dialog_loop] == keep_dialog) {
+      ++dialog_loop;
+    } else {
+      RemoveDialog(dialogs_[dialog_loop]);
+    }
   }
 }
 

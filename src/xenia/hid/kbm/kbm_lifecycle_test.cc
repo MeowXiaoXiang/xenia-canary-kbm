@@ -109,6 +109,34 @@ class TestDialog final : public ui::ImGuiDialog {
 
 }  // namespace
 
+TEST_CASE("Clearing host dialogs removes every dialog and resumes input",
+          "[kbm][lifecycle][dialog]") {
+  DriverFixture fixture;
+  InputSystem input(&fixture.window);
+  auto driver = std::make_unique<KbmInputDriver>(&fixture.window, 1);
+  driver->ApplySettings(fixture.driver.GetSettings());
+  auto* kbm = driver.get();
+  input.AddDriver(std::move(driver));
+  ui::ImGuiDrawer drawer(&fixture.window, 100);
+  drawer.LoadInputSystem(&input);
+  auto first = std::make_unique<TestDialog>(drawer);
+  auto second = std::make_unique<TestDialog>(drawer);
+  auto third = std::make_unique<TestDialog>(drawer);
+  SECTION("all dialogs") { drawer.ClearDialogs(); }
+  SECTION("keep the middle dialog") {
+    drawer.ClearDialogs(second.get());
+    REQUIRE(drawer.IsAnyDialogOpen());
+    REQUIRE(fixture.window.Character());
+    second.reset();
+  }
+  REQUIRE_FALSE(drawer.IsAnyDialogOpen());
+  REQUIRE_FALSE(fixture.window.Character());
+  fixture.window.Key(ui::VirtualKey::kSpace, true);
+  X_INPUT_STATE state{};
+  REQUIRE(kbm->GetState(0, &state) == X_ERROR_SUCCESS);
+  REQUIRE(state.gamepad.buttons & X_INPUT_GAMEPAD_A);
+}
+
 TEST_CASE("KBM overlay remains passive after the last host dialog closes",
           "[kbm][lifecycle][overlay]") {
   DriverFixture fixture;
