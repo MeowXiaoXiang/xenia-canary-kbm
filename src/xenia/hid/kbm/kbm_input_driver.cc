@@ -246,7 +246,7 @@ void KbmInputDriver::CopyEmaHudSamples(EmaHudHistory::Clock::time_point now,
 bool KbmInputDriver::StartInputSampling(std::string title_name,
                                         uint32_t title_id) {
   // Starting from the settings dialog gives replay a clean estimator history.
-  if (!host_input_suspended_) {
+  if (!host_input_suspended_ || title_transition_) {
     return false;
   }
   auto report = input_sampling_.Prepare();
@@ -320,7 +320,8 @@ void KbmInputDriver::ShutdownInputSampling() {
 
 bool KbmInputDriver::StartMousePreview(const KbmSettings& draft) {
   CancelBindingCapture();
-  if (!host_input_suspended_ || !platform_input_.BeginPreviewCapture()) {
+  if (!host_input_suspended_ || title_transition_ ||
+      !platform_input_.BeginPreviewCapture()) {
     return false;
   }
   mouse_preview_.Start(std::chrono::steady_clock::now(),
@@ -369,6 +370,38 @@ void KbmInputDriver::SetHostInputSuspended(bool suspended) {
   platform_input_.SetInputSuspended(suspended);
 }
 
+void KbmInputDriver::BeginTitleTransition() {
+  auto lock = global_critical_region_.Acquire();
+  if (!title_transition_.exchange(true)) {
+    resume_title_capture_ = platform_input_.capture_requested();
+  }
+  StopInputSampling();
+  CompleteBindingCapture(BindingCaptureStatus::kCancelled);
+  StopMousePreview();
+  platform_input_.SetCaptureRequested(false);
+  platform_input_.ReleaseCapture();
+  ResetInputState();
+  poll_history_.Clear();
+  last_game_poll_.reset();
+  raw_mouse_counts_per_second_x_ = 0.0;
+  raw_mouse_counts_per_second_y_ = 0.0;
+  raw_mouse_thumb_x_ = 0;
+  raw_mouse_thumb_y_ = 0;
+}
+
+void KbmInputDriver::EndTitleTransition(bool launched) {
+  auto lock = global_critical_region_.Acquire();
+  if (!title_transition_.exchange(false)) {
+    return;
+  }
+  ResetInputState();
+  ResetRawMouseMotion();
+  platform_input_.SetCaptureRequested(launched && resume_title_capture_ &&
+                                      settings_.enabled && settings_.raw_mouse);
+  resume_title_capture_ = false;
+  platform_input_.ApplyCapture();
+}
+
 void KbmInputDriver::SetCaptureStateCallback(CaptureStateCallback callback) {
   capture_state_callback_ = std::move(callback);
   if (capture_state_callback_ && platform_input_.capture_active()) {
@@ -383,6 +416,9 @@ void KbmInputDriver::RefreshRawMouseCapture() {
 void KbmInputDriver::BeginBindingCapture(bool allow_mouse) {
   StopMousePreview();
   auto lock = global_critical_region_.Acquire();
+  if (title_transition_) {
+    return;
+  }
   binding_capture_active_ = true;
   binding_capture_allow_mouse_ = allow_mouse;
   binding_capture_result_ = {};
@@ -459,7 +495,7 @@ X_RESULT KbmInputDriver::GetStateForHostHotkeys(uint32_t user_index,
 KbmControllerState KbmInputDriver::GetBoundControllerState() const {
   KbmControllerState controller_state;
 
-  if (window()->HasFocus() && !host_input_suspended_) {
+  if (window()->HasFocus() && !host_input_suspended_ && !title_transition_) {
     const bool mouse_buttons_enabled =
         platform_input_.capture_active() && !host_input_suspended_;
     std::bitset<256> applied_outputs;
@@ -480,6 +516,10 @@ KbmControllerState KbmInputDriver::GetBoundControllerState() const {
 void KbmInputDriver::ApplyGamepadState(uint32_t, X_INPUT_STATE* out_state) {
   UpdateControllerKeystrokes();
   auto settings_lock = settings_critical_region_.Acquire();
+  if (title_transition_) {
+    out_state->gamepad = {};
+    return;
+  }
   const KbmSettings& settings = settings_;
   KbmControllerState controller_state = GetBoundControllerState();
 
@@ -557,6 +597,9 @@ void KbmInputDriver::ApplyGamepadState(uint32_t, X_INPUT_STATE* out_state) {
 }
 
 void KbmInputDriver::OnKey(ui::KeyEvent& e, bool is_down) {
+  if (title_transition_) {
+    return;
+  }
   if (is_down && !e.prev_state() &&
       e.virtual_key() == ui::VirtualKey::kEscape &&
       platform_input_.preview_capture_active()) {
@@ -700,6 +743,9 @@ void KbmInputDriver::UpdateControllerKeystrokes(KbmInputCode changed_code,
 }
 
 void KbmInputDriver::OnMouseDown(ui::MouseEvent& e) {
+  if (title_transition_) {
+    return;
+  }
   KbmInputCode input_code = KbmInputCode::kNone;
   switch (e.button()) {
     case ui::MouseEvent::Button::kLeft:
@@ -735,6 +781,9 @@ void KbmInputDriver::OnMouseDown(ui::MouseEvent& e) {
 }
 
 void KbmInputDriver::OnRawMouseMove(ui::RawMouseMoveEvent& e) {
+  if (title_transition_) {
+    return;
+  }
   if (platform_input_.preview_capture_active()) {
     mouse_preview_.AddDelta(e.delta_x(), e.delta_y(),
                             std::chrono::steady_clock::now());

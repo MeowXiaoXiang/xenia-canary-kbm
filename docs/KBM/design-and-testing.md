@@ -333,7 +333,7 @@ The settings page reports write failures. Stop requests publication
 asynchronously, while Cancel discards an active recording. A report already
 being saved is allowed to finish.
 Shutdown waits for an accepted report to finish and discards an unfinished
-recording. The Windows application explicitly shuts down sampling before its
+recording. Normal Windows application exit explicitly shuts down sampling before its
 quick-exit path, which bypasses ordinary driver destruction. Frame-time
 comparisons during gameplay remain useful because moving work off the input
 thread does not eliminate all CPU and storage contention.
@@ -347,6 +347,19 @@ append or transfer ownership; the worker releases that mutex before report work
 and never accesses the driver, UI, or emulator global critical region.
 Manual Stop briefly takes the input region to keep the recording cutoff ordered
 with an in-flight poll; report processing still occurs entirely on the worker.
+
+A title stop or executable switch seals the current report before clearing
+input state. The next title does not enter that report or start a new recording
+automatically. The writer remains available for later sessions. Fatal errors
+can bypass normal shutdown; report completion is not guaranteed on those paths.
+
+Title changes clear held keys, pending mouse counts, estimator history and
+recent diagnostics without replacing the driver or changing host-dialog
+suspension. Native capture stays released during the transition. Automatic
+switches retain the F8 request; successful launch restores capture subject to
+focus and host-dialog suspension. Manual stops and failed launches discard
+the request. An open KBM settings dialog keeps its draft while other title
+dialogs are removed.
 
 ## Build
 
@@ -449,6 +462,13 @@ the merge base with `upstream/canary_experimental` and identifies the upstream
 revision integrated into the build. The Help menu opens each commit. Windows
 archives use the `kbm-<12-character fork commit>` release tag.
 
-`xenia-build.py` records both values in `build/version.h`. After integrating an
-upstream update, rebuild and compare the displayed upstream base with
+CMake records both values in `build/version.h`, including builds started outside
+`xb`. After integrating an upstream update, rebuild and compare the displayed upstream base with
 `git merge-base HEAD upstream/canary_experimental`.
+
+Build-tool tests cover version generation with newer unmerged upstream commits,
+missing upstream references, source archives, detached HEAD and PR builds:
+
+```powershell
+python -m unittest discover -s tools/build -p "*test.py"
+```

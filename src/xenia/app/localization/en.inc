@@ -7,6 +7,14 @@ XE_LOCALIZATION_STRING(kMenuInstallContent, "Install Content...")
 XE_LOCALIZATION_STRING(kMenuCreate, "Create")
 XE_LOCALIZATION_STRING(kMenuExtract, "Extract")
 XE_LOCALIZATION_STRING(kMenuClose, "Close")
+XE_LOCALIZATION_STRING(kMenuStopGame, "&Stop Game")
+XE_LOCALIZATION_STRING(kTitleExited, "Title Exited")
+XE_LOCALIZATION_STRING(kTitleExitedMessage,
+                       "The title exited to the dashboard.")
+XE_LOCALIZATION_STRING(kNextTitleLaunchFailed, "Launch Failed")
+XE_LOCALIZATION_STRING(kNextTitleLaunchFailedMessage,
+                       "The title requested another executable that could not "
+                       "be launched.")
 XE_LOCALIZATION_STRING(kMenuShowContentDirectory, "Show content directory...")
 XE_LOCALIZATION_STRING(kMenuExit, "E&xit")
 XE_LOCALIZATION_STRING(kMenuProfile, "&Profile")

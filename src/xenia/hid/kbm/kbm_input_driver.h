@@ -87,6 +87,9 @@ class KbmInputDriver final : public keyboard::KeyboardInputDriver,
   void CopyEmaHudSamples(EmaHudHistory::Clock::time_point now,
                          std::vector<EmaHudSample>& samples);
   void SetHostInputSuspended(bool suspended);
+  // UI thread only. Keep native capture released until the launch completes.
+  void BeginTitleTransition();
+  void EndTitleTransition(bool launched);
   void BeginBindingCapture(bool allow_mouse = true);
   BindingCaptureResult ConsumeBindingCaptureResult();
   void CancelBindingCapture();
@@ -177,6 +180,8 @@ class KbmInputDriver final : public keyboard::KeyboardInputDriver,
   KbmChord raw_mouse_capture_toggle_;
   CaptureStateCallback capture_state_callback_;
   std::atomic<bool> host_input_suspended_{false};
+  std::atomic<bool> title_transition_{false};
+  bool resume_title_capture_ = false;
   std::atomic<double> raw_mouse_counts_per_second_x_{0.0};
   std::atomic<double> raw_mouse_counts_per_second_y_{0.0};
   std::atomic<int16_t> raw_mouse_thumb_x_{0};

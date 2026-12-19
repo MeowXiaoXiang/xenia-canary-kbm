@@ -35,5 +35,8 @@ jobs:
       - name: Test KBM replay tools
         run: python -m unittest discover -s tools -p "kbm_*test.py"
 
+      - name: Test build tools
+        run: python -m unittest discover -s tools/build -p "*test.py"
+
       - name: Run portable KBM core tests
         run: ctest --test-dir build-linux-kbm --output-on-failure --no-tests=error -R "^xenia-(hid-kbm-(core|sampling)-tests|app-localization-tests)$"

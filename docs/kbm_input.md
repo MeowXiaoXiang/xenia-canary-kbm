@@ -92,6 +92,14 @@ then capture again.
 See [Show in-game diagnostics](KBM/tuning.md#choose-a-processing-mode) to
 display the Fixed window statistics or the EMA chart while you play.
 
+## Stopping or switching games
+
+**File > Stop Game** leaves Xenia open and releases the mouse. When a game
+requests another executable, KBM clears held controls and mouse history, then
+restores the previous F8 capture request after a successful launch. Capture
+still waits for focus and for host dialogs to close. A failed launch leaves
+the mouse released. Unsaved KBM settings remain in the settings window.
+
 ## Input sampling diagnostics
 
 1. In **Advanced and diagnostics**, choose **Record 60-second diagnostics**.
@@ -101,6 +109,8 @@ display the Fixed window statistics or the EMA chart while you play.
    Recording ends after 60 seconds even if the game stops polling.
    **Stop and save report** saves the recording so far. **Cancel sampling**
    discards an active recording.
+   Stopping the game or switching executables saves the recording so far and
+   ends that session. Start another recording manually in the next game.
 3. Keep the report and its matching `.events.csv` file together. Both are
    saved beside `kbm.toml` and include the game name and title ID when
    available at the start of recording.

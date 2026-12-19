@@ -9,6 +9,8 @@
 
 #include "xenia/hid/kbm/kbm_input_driver.h"
 
+#include <filesystem>
+#include <thread>
 #include <utility>
 
 #include "third_party/catch/single_include/catch2/catch.hpp"
@@ -107,6 +109,28 @@ class TestDialog final : public ui::ImGuiDialog {
   void OnDraw(ImGuiIO&) override {}
 };
 
+class ScopedReportDirectory {
+ public:
+  ScopedReportDirectory()
+      : path(std::filesystem::temp_directory_path() /
+             ("xenia-kbm-title-test-" +
+              std::to_string(std::chrono::steady_clock::now()
+                                 .time_since_epoch()
+                                 .count()))) {
+    REQUIRE(std::filesystem::create_directory(path));
+    SetupConfig(path, false);
+  }
+  ~ScopedReportDirectory() {
+    SetupConfig(original_path.parent_path(), false);
+    ApplySettingsToCvars(original_settings);
+    std::error_code ignored;
+    std::filesystem::remove_all(path, ignored);
+  }
+  std::filesystem::path original_path = ConfigPath();
+  KbmSettings original_settings = GetSettingsFromCvars();
+  std::filesystem::path path;
+};
+
 }  // namespace
 
 TEST_CASE("Clearing host dialogs removes every dialog and resumes input",
@@ -137,6 +161,63 @@ TEST_CASE("Clearing host dialogs removes every dialog and resumes input",
   REQUIRE(state.gamepad.buttons & X_INPUT_GAMEPAD_A);
 }
 
+TEST_CASE("Title changes clear held input and polling history",
+          "[kbm][lifecycle][title]") {
+  DriverFixture fixture;
+  fixture.window.Key(ui::VirtualKey::kSpace, true);
+  REQUIRE(fixture.State().gamepad.buttons & X_INPUT_GAMEPAD_A);
+  std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  fixture.State();
+  std::vector<double> intervals;
+  fixture.driver.CopyRecentGamePollIntervals(intervals);
+  REQUIRE_FALSE(intervals.empty());
+  fixture.driver.BeginBindingCapture();
+  fixture.driver.BeginTitleTransition();
+  REQUIRE(fixture.driver.ConsumeBindingCaptureResult().status ==
+          KbmInputDriver::BindingCaptureStatus::kCancelled);
+  fixture.driver.CopyRecentGamePollIntervals(intervals);
+  REQUIRE(intervals.empty());
+  fixture.window.Key(ui::VirtualKey::kSpace, true);
+  REQUIRE(fixture.State().gamepad.buttons == 0);
+  fixture.driver.CopyRecentGamePollIntervals(intervals);
+  REQUIRE(intervals.empty());
+  fixture.driver.SetHostInputSuspended(true);
+  REQUIRE_FALSE(fixture.driver.StartInputSampling());
+  fixture.driver.EndTitleTransition(true);
+  REQUIRE(fixture.State().gamepad.buttons == 0);
+  fixture.window.Key(ui::VirtualKey::kSpace, false);
+  fixture.window.Key(ui::VirtualKey::kSpace, true);
+  REQUIRE(fixture.State().gamepad.buttons == 0);
+  fixture.driver.SetHostInputSuspended(false);
+  REQUIRE(fixture.State().gamepad.buttons == 0);
+  fixture.window.Key(ui::VirtualKey::kSpace, false);
+  fixture.window.Key(ui::VirtualKey::kSpace, true);
+  REQUIRE(fixture.State().gamepad.buttons & X_INPUT_GAMEPAD_A);
+}
+
+TEST_CASE("Title changes do not create an unsolicited capture request",
+          "[kbm][lifecycle][title]") {
+  DriverFixture fixture;
+  auto settings = fixture.driver.GetSettings();
+  settings.raw_mouse = true;
+  ApplySettingsToCvars(settings);
+  // No native registration. Positive F8 restoration is checked in-game.
+  KbmInputDriver driver(&fixture.window, 1);
+  driver.BeginTitleTransition();
+  REQUIRE_FALSE(driver.GetDiagnostics().capture_requested);
+  driver.BeginTitleTransition();
+  fixture.window.SetFocused(false);
+  driver.EndTitleTransition(true);
+  REQUIRE_FALSE(driver.GetDiagnostics().capture_requested);
+  REQUIRE_FALSE(driver.GetDiagnostics().capture_active);
+  fixture.window.SetFocused(true);
+  driver.BeginTitleTransition();
+  driver.EndTitleTransition(false);
+  REQUIRE_FALSE(driver.GetDiagnostics().capture_requested);
+  driver.EndTitleTransition(true);
+  REQUIRE_FALSE(driver.GetDiagnostics().capture_requested);
+}
+
 TEST_CASE("Key repeats cannot rearm controls after an input reset",
           "[kbm][lifecycle][repeat]") {
   DriverFixture fixture;
@@ -157,6 +238,43 @@ TEST_CASE("Key repeats cannot rearm controls after an input reset",
   REQUIRE(fixture.State().gamepad.buttons & X_INPUT_GAMEPAD_A);
   fixture.window.Key(ui::VirtualKey::kSpace, true, true);
   REQUIRE(fixture.State().gamepad.buttons & X_INPUT_GAMEPAD_A);
+}
+
+TEST_CASE("Title changes seal reports and allow another sampling session",
+          "[kbm][lifecycle][title][sampling]") {
+  ScopedReportDirectory directory;
+  DriverFixture fixture;
+  fixture.driver.SetHostInputSuspended(true);
+  REQUIRE(fixture.driver.StartInputSampling("First title", 0x12345678));
+  fixture.driver.SetHostInputSuspended(false);
+  fixture.State();
+  fixture.driver.BeginTitleTransition();
+  REQUIRE_FALSE(fixture.driver.GetInputSamplingStatus().active);
+  fixture.driver.EndTitleTransition(true);
+  // A new title's polls must not enter the completed report.
+  fixture.State();
+  fixture.State();
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (fixture.driver.GetInputSamplingStatus().writing &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  const auto status = fixture.driver.GetInputSamplingStatus();
+  REQUIRE_FALSE(status.writing);
+  REQUIRE_FALSE(status.report_write_failed);
+  REQUIRE(status.sample_count == 1);
+  const auto report_path = std::filesystem::u8path(status.report_path);
+  REQUIRE(report_path.parent_path() == directory.path);
+  REQUIRE(report_path.filename().string().find("first-title-12345678") !=
+          std::string::npos);
+  REQUIRE(std::filesystem::exists(report_path));
+  REQUIRE(
+      std::filesystem::exists(report_path.parent_path() /
+                              (report_path.stem().wstring() + L".events.csv")));
+  fixture.driver.SetHostInputSuspended(true);
+  REQUIRE(fixture.driver.StartInputSampling("Second title", 0x87654321));
+  fixture.driver.CancelInputSampling();
 }
 
 TEST_CASE("KBM overlay remains passive after the last host dialog closes",
