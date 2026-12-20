@@ -131,7 +131,7 @@ void SigninUI::OnDraw(ImGuiIO& io) {
 
     if (ImGui::Button("Create Profile")) {
       create_profile_args_.dialog_open = true;
-      ImGui::OpenPopup("Create Profile");
+      ImGui::OpenPopup(create_profile_args_.labels.title);
     }
     ImGui::Spacing();
 

@@ -73,6 +73,12 @@ XE_LOCALIZATION_STRING(
     "There is no profile available! You will not be able to save without "
     "one.\n\nWould you like to create one?")
 XE_LOCALIZATION_STRING(kProfileCreate, "Create Profile")
+XE_LOCALIZATION_STRING(kProfileGamertag, "Gamertag")
+XE_LOCALIZATION_STRING(kProfileGamertagHint, "Enter a gamertag")
+XE_LOCALIZATION_STRING(
+    kProfileGamertagRules,
+    "Up to 15 letters, numbers and single spaces, starting with a letter.")
+XE_LOCALIZATION_STRING(kProfileCreateCancel, "Cancel")
 XE_LOCALIZATION_STRING(kProfileCreateMigrate, "Create profile & migrate data")
 XE_LOCALIZATION_STRING(kProfileOpenMenu, "Open profile menu")
 XE_LOCALIZATION_STRING(kProfileNoProfiles, "No profiles found!")

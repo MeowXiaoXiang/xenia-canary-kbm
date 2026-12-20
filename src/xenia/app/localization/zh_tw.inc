@@ -71,6 +71,12 @@ XE_LOCALIZATION_STRING(
     kProfileNoProfilesMessage,
     "目前沒有玩家設定檔，遊戲將無法儲存進度。\n\n要建立設定檔嗎？")
 XE_LOCALIZATION_STRING(kProfileCreate, "建立設定檔")
+XE_LOCALIZATION_STRING(kProfileGamertag, "玩家代號")
+XE_LOCALIZATION_STRING(kProfileGamertagHint, "請輸入玩家代號")
+XE_LOCALIZATION_STRING(
+    kProfileGamertagRules,
+    "最多 15 個字元，只能使用英文字母、數字和單一空格，且必須以英文字母開頭。")
+XE_LOCALIZATION_STRING(kProfileCreateCancel, "取消")
 XE_LOCALIZATION_STRING(kProfileCreateMigrate, "建立設定檔並移轉資料")
 XE_LOCALIZATION_STRING(kProfileOpenMenu, "開啟設定檔選單")
 XE_LOCALIZATION_STRING(kProfileNoProfiles, "找不到玩家設定檔！")
