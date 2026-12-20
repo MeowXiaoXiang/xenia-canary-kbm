@@ -793,10 +793,11 @@ void KbmConfigDialog::UpdatePollHud(EmulatorWindow& window) {
   const auto& displayed = config ? config->settings_ : settings;
   const auto mode = displayed.mouse_processing.mode;
   const bool ema = mode == KbmMouseMode::kEma;
-  driver->SetEmaHudSamplingEnabled(settings.overlay.enabled &&
-                                   settings.mouse_processing.mode ==
-                                       KbmMouseMode::kEma);
-  if (!displayed.overlay.enabled || mode == KbmMouseMode::kDirect) {
+  driver->SetEmaHudSamplingEnabled(
+      window.kbm_title_active_ && settings.overlay.enabled &&
+      settings.mouse_processing.mode == KbmMouseMode::kEma);
+  if ((!config && !window.kbm_title_active_) || !displayed.overlay.enabled ||
+      mode == KbmMouseMode::kDirect) {
     drawer.SetPassiveOverlay({});
     return;
   }
@@ -812,7 +813,7 @@ void KbmConfigDialog::UpdatePollHud(EmulatorWindow& window) {
                             grid_width = 0.0f]() mutable {
     const auto* config = window->kbm_config_dialog_.get();
     const bool preview = config && !config->IsClosing();
-    const bool title_open = window->emulator()->is_title_open();
+    const bool title_open = window->kbm_title_active_;
     if (title_open != previously_open) {
       previously_open = title_open;
       next_refresh = 0;

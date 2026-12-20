@@ -59,6 +59,13 @@ class TestWindow final : public ui::Window {
     OnMouseDown(event, receiver);
   }
 
+  void MouseWheel() {
+    ui::MouseEvent event(this, ui::MouseEvent::Button::kNone, 0, 0, 0,
+                         ui::MouseEvent::kScrollPerDetent);
+    WindowDestructionReceiver receiver(this);
+    OnMouseWheel(event, receiver);
+  }
+
   bool Character() {
     ui::KeyEvent event(this, ui::VirtualKey::kA, 1, false, false, false, false,
                        false);
@@ -304,10 +311,16 @@ TEST_CASE("KBM overlay remains passive after the last host dialog closes",
     first.reset();
     REQUIRE(drawer.IsAnyDialogOpen());
     REQUIRE(fixture.window.Character());
+    fixture.window.MouseDown(ui::MouseEvent::Button::kLeft);
+    fixture.window.MouseWheel();
+    REQUIRE(drawer.GetIO().MouseDown[0]);
+    REQUIRE(drawer.GetIO().MouseWheel == 1.0f);
     second.reset();
     REQUIRE_FALSE(drawer.IsAnyDialogOpen());
     REQUIRE(drawer.HasPassiveOverlay());
     REQUIRE_FALSE(fixture.window.Character());
+    REQUIRE_FALSE(drawer.GetIO().MouseDown[0]);
+    REQUIRE(drawer.GetIO().MouseWheel == 0.0f);
 
     fixture.window.Key(ui::VirtualKey::kSpace, false);
     fixture.window.Key(ui::VirtualKey::kSpace, true);

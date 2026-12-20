@@ -110,6 +110,11 @@ void ImGuiDrawer::AddDialog(ImGuiDialog* dialog) {
   if (input_system_) {
     input_system_->SetHostUIVisible(true);
   }
+  if (presenter_) {
+    // A passive overlay may already have registered this drawer without
+    // requesting continuous paints. Wake it when a dialog becomes visible.
+    presenter_->RequestUIPaintFromUIThread();
+  }
 }
 
 void ImGuiDrawer::RemoveDialog(ImGuiDialog* dialog) {
@@ -126,10 +131,11 @@ void ImGuiDrawer::RemoveDialog(ImGuiDialog* dialog) {
     }
   }
   dialogs_.erase(it);
-  if (dialogs_.empty() && input_system_) {
-    input_system_->SetHostUIVisible(false);
-  }
   DetachIfLastWindowRemoved();
+  if (presenter_ && HasAnythingToDraw()) {
+    // The removed dialog may already have contributed to this frame.
+    presenter_->RequestUIPaintFromUIThread();
+  }
 }
 
 void ImGuiDrawer::AddNotification(ImGuiNotification* dialog) {
@@ -145,6 +151,9 @@ void ImGuiDrawer::AddNotification(ImGuiNotification* dialog) {
     }
   }
   notifications_.push_back(dialog);
+  if (presenter_) {
+    presenter_->RequestUIPaintFromUIThread();
+  }
 }
 
 void ImGuiDrawer::RemoveNotification(ImGuiNotification* dialog) {
@@ -155,6 +164,9 @@ void ImGuiDrawer::RemoveNotification(ImGuiNotification* dialog) {
   }
   notifications_.erase(it);
   DetachIfLastWindowRemoved();
+  if (presenter_ && HasAnythingToDraw()) {
+    presenter_->RequestUIPaintFromUIThread();
+  }
 }
 
 void ImGuiDrawer::SetPassiveOverlay(std::function<void()> draw) {
@@ -162,9 +174,12 @@ void ImGuiDrawer::SetPassiveOverlay(std::function<void()> draw) {
   passive_overlay_ = std::move(draw);
   if (HasPassiveOverlay() && !had_overlay && presenter_) {
     presenter_->AddUIDrawerFromUIThread(this, z_order_);
-    presenter_->RequestUIPaintFromUIThread();
   } else if (had_overlay && !HasPassiveOverlay()) {
     DetachIfLastWindowRemoved();
+  }
+  if (presenter_ && (had_overlay || HasPassiveOverlay()) &&
+      HasAnythingToDraw()) {
+    presenter_->RequestUIPaintFromUIThread();
   }
 }
 
@@ -845,11 +860,12 @@ void ImGuiDrawer::Draw(UIDrawContext& ui_draw_context) {
     }
 
     if (!host_notifications.empty()) {
-      host_notifications.front()->Draw();
-
+      // Draw can delete the notification and invalidate the filtered range.
+      auto* notification = host_notifications.front();
       if (std::ranges::distance(host_notifications) > 1) {
-        host_notifications.front()->SetDeletionPending();
+        notification->SetDeletionPending();
       }
+      notification->Draw();
     }
   }
 
@@ -1062,8 +1078,8 @@ void ImGuiDrawer::ClearInput() {
       ImGui::IsAnyMouseDown()) {
     window_->ReleaseMouse();
   }
-  io.MousePos = ImVec2(-FLT_MAX, -FLT_MAX);
-  std::memset(io.MouseDown, 0, sizeof(io.MouseDown));
+  io.ClearEventsQueue();
+  io.ClearInputMouse();
   io.ClearInputKeys();
   touch_pointer_id_ = TouchEvent::kPointerIDNone;
   reset_mouse_position_after_next_frame_ = false;
@@ -1136,6 +1152,9 @@ void ImGuiDrawer::DetachIfLastWindowRemoved() {
     // which will be persistent until new events actualize individual input
     // properties.
     ClearInput();
+    if (input_system_) {
+      input_system_->SetHostUIVisible(false);
+    }
   }
 
   if (!HasAnythingToDraw() && presenter_) {

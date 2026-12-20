@@ -1461,11 +1461,16 @@ void EmulatorWindow::FileClose() {
 
 #if XE_PLATFORM_WIN32
 void EmulatorWindow::BeginKbmTitleTransition() {
+  kbm_title_active_ = false;
+  if (kbm_config_dialog_) {
+    kbm_config_dialog_->poll_stats_ = {};
+  }
   if (auto* input = emulator_->input_system()) {
     if (auto* driver = input->GetDriver<hid::kbm::KbmInputDriver>()) {
       driver->BeginTitleTransition();
     }
   }
+  KbmConfigDialog::UpdatePollHud(*this);
 }
 
 void EmulatorWindow::EndKbmTitleTransition(bool launched) {
@@ -1474,6 +1479,8 @@ void EmulatorWindow::EndKbmTitleTransition(bool launched) {
       driver->EndTitleTransition(launched);
     }
   }
+  kbm_title_active_ = launched;
+  KbmConfigDialog::UpdatePollHud(*this);
 }
 #endif
 
@@ -1879,6 +1886,7 @@ void EmulatorWindow::ToggleKbmConfigDialog() {
   if (!kbm_config_dialog_) {
     kbm_config_dialog_ =
         std::make_unique<KbmConfigDialog>(imgui_drawer_.get(), *this);
+    KbmConfigDialog::UpdatePollHud(*this);
   } else if (kbm_config_dialog_->IsClosing()) {
     kbm_config_dialog_.release();
     KbmConfigDialog::UpdatePollHud(*this);
@@ -2215,16 +2223,19 @@ EmulatorWindow::ControllerHotKey EmulatorWindow::ProcessControllerHotkey(
       xe::threading::Sleep(delay);
       break;
     case ButtonFunctions::RunTitle: {
-      if (selected_title_index == -1) {
-        selected_title_index++;
-      }
-
-      if (selected_title_index < recently_launched_titles_.size()) {
-        app_context().CallInUIThread([this]() {
+      app_context().CallInUIThread([this]() {
+        if (emulator_->is_title_open() || recently_launched_titles_.empty()) {
+          return;
+        }
+        if (selected_title_index == -1) {
+          selected_title_index = 0;
+        }
+        if (selected_title_index >= 0 &&
+            size_t(selected_title_index) < recently_launched_titles_.size()) {
           RunTitle(
               recently_launched_titles_[selected_title_index].path_to_file);
-        });
-      }
+        }
+      });
     } break;
     case ButtonFunctions::ClearMemoryPageState:
       ToggleGPUSetting(GPUSetting::ClearMemoryPageState);
@@ -2296,11 +2307,34 @@ EmulatorWindow::ControllerHotKey EmulatorWindow::ProcessControllerHotkey(
       xe::threading::Sleep(delay);
     } break;
     case ButtonFunctions::IncTitleSelect:
-      selected_title_index++;
-      break;
-    case ButtonFunctions::DecTitleSelect:
-      selected_title_index--;
-      break;
+    case ButtonFunctions::DecTitleSelect: {
+      const int step =
+          button_combination.function == ButtonFunctions::IncTitleSelect ? 1
+                                                                         : -1;
+      app_context_.CallInUIThread([this, step]() {
+        if (emulator_->is_title_open() || recently_launched_titles_.empty()) {
+          return;
+        }
+        selected_title_index = std::clamp(
+            selected_title_index + step, 0,
+            static_cast<int32_t>(recently_launched_titles_.size() - 1));
+        ClearDialogs(true);
+
+        const auto& entry = recently_launched_titles_[selected_title_index];
+        const std::string title_name =
+            entry.title_name.empty()
+                ? xe::path_to_utf8(entry.path_to_file.filename())
+                : entry.title_name;
+        const auto title = fmt::format(
+            "{}: {}\n\n{}", selected_title_index + 1, title_name,
+            localization::Get(controller_hotkey_map.find(X_INPUT_GAMEPAD_START)
+                                  ->second.description_id));
+        xe::ui::ImGuiDialog::ShowMessageBox(
+            imgui_drawer_.get(),
+            localization::Get(localization::StringId::kHotkeysTitleSelection),
+            title);
+      });
+    } break;
     case ButtonFunctions::ToggleLogging: {
       logging::ToggleLogLevel();
 
@@ -2312,40 +2346,6 @@ EmulatorWindow::ControllerHotKey EmulatorWindow::ProcessControllerHotkey(
     case ButtonFunctions::Unknown:
     default:
       break;
-  }
-
-  if ((button_combination.function == ButtonFunctions::IncTitleSelect ||
-       button_combination.function == ButtonFunctions::DecTitleSelect) &&
-      recently_launched_titles_.size() > 0) {
-    selected_title_index =
-        std::clamp(selected_title_index, 0,
-                   static_cast<int32_t>(recently_launched_titles_.size() - 1));
-
-    // Must clear dialogs to prevent stacking
-    ClearDialogs();
-
-    // Titles may contain Unicode characters such as At World’s End
-    // Must use ImGUI font that can render these Unicode characters
-    std::string title_name;
-
-    // Use filename if title name is empty
-    if (recently_launched_titles_[selected_title_index].title_name.empty()) {
-      title_name =
-          xe::path_to_utf8(recently_launched_titles_[selected_title_index]
-                               .path_to_file.filename());
-    } else {
-      title_name = recently_launched_titles_[selected_title_index].title_name;
-    }
-
-    std::string title = fmt::format(
-        "{}: {}\n\n{}", selected_title_index + 1, title_name,
-        localization::Get(controller_hotkey_map.find(X_INPUT_GAMEPAD_START)
-                              ->second.description_id));
-
-    xe::ui::ImGuiDialog::ShowMessageBox(
-        imgui_drawer_.get(),
-        localization::Get(localization::StringId::kHotkeysTitleSelection),
-        title);
   }
 
   if (!notificationTitle.empty()) {
@@ -2505,7 +2505,7 @@ void EmulatorWindow::DisplayHotKeysConfig() {
                   tr(cvars::controller_hotkeys ? StringId::kHotkeysEnabled
                                                : StringId::kHotkeysDisabled));
 
-  ClearDialogs();
+  ClearDialogs(true);
   xe::ui::ImGuiDialog::ShowMessageBox(imgui_drawer_.get(),
                                       tr(StringId::kHotkeysTitle), msg);
 }

@@ -349,6 +349,7 @@ class EmulatorWindow {
   std::unique_ptr<DisplayConfigDialog> display_config_dialog_;
 #if XE_PLATFORM_WIN32
   std::unique_ptr<KbmConfigDialog> kbm_config_dialog_;
+  bool kbm_title_active_ = false;
 #endif  // XE_PLATFORM_WIN32
   std::unique_ptr<ConsoleSettingsDialog> console_settings_dialog_;
   std::unique_ptr<ContentListDialog> content_list_dialog_;
