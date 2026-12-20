@@ -598,6 +598,8 @@ class Window {
   void OnFocusUpdate(bool new_has_focus,
                      WindowDestructionReceiver& destruction_receiver);
 
+  void OnMouseCaptureLost(WindowDestructionReceiver& destruction_receiver);
+
   // Pass true as force_paint in case the platform can't retain the image from
   // the previous paint so it won't be skipped if there are no content updates.
   void OnPaint(bool force_paint = false);

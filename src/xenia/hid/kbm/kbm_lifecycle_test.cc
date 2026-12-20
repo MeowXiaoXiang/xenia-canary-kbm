@@ -10,10 +10,12 @@
 #include "xenia/hid/kbm/kbm_input_driver.h"
 
 #include <filesystem>
+#include <fstream>
 #include <thread>
 #include <utility>
 
 #include "third_party/catch/single_include/catch2/catch.hpp"
+#include "xenia/config.h"
 #include "xenia/hid/input_system.h"
 #include "xenia/kernel/xam/ui_input_filter.h"
 #include "xenia/ui/imgui_dialog.h"
@@ -95,6 +97,7 @@ class DriverFixture {
     driver.ApplySettings(settings);
     REQUIRE(window.Open());
     window.SetFocused(true);
+    REQUIRE(driver.Setup() == X_STATUS_SUCCESS);
   }
   ~DriverFixture() { ApplySettingsToCvars(original_settings); }
 
@@ -140,12 +143,43 @@ class ScopedReportDirectory {
 
 }  // namespace
 
+TEST_CASE("KBM listeners are attached only after setup", "[kbm][lifecycle]") {
+  TestAppContext context;
+  TestWindow window(context);
+  const auto original = GetSettingsFromCvars();
+  KbmInputDriver driver(&window, 0);
+  auto settings = driver.GetSettings();
+  settings.enabled = true;
+  settings.user_index = 0;
+  settings.raw_mouse = false;
+  settings.keybind_a = "Key.Space";
+  driver.ApplySettings(settings);
+  REQUIRE(window.Open());
+  window.SetFocused(true);
+  window.Key(ui::VirtualKey::kSpace, true);
+  X_INPUT_STATE state{};
+  REQUIRE(driver.GetState(0, &state) == X_ERROR_SUCCESS);
+  REQUIRE(state.gamepad.buttons == 0);
+  window.SetFocused(false);
+  window.SetFocused(true);
+  REQUIRE(driver.Setup() == X_STATUS_SUCCESS);
+  REQUIRE(driver.Setup() == X_STATUS_SUCCESS);
+  window.Key(ui::VirtualKey::kSpace, true);
+  REQUIRE(driver.GetState(0, &state) == X_ERROR_SUCCESS);
+  REQUIRE(state.gamepad.buttons & X_INPUT_GAMEPAD_A);
+  window.SetFocused(false);
+  REQUIRE(driver.GetState(0, &state) == X_ERROR_SUCCESS);
+  REQUIRE(state.gamepad.buttons == 0);
+  ApplySettingsToCvars(original);
+}
+
 TEST_CASE("Clearing host dialogs removes every dialog and resumes input",
           "[kbm][lifecycle][dialog]") {
   DriverFixture fixture;
   InputSystem input(&fixture.window);
   auto driver = std::make_unique<KbmInputDriver>(&fixture.window, 1);
   driver->ApplySettings(fixture.driver.GetSettings());
+  REQUIRE(driver->Setup() == X_STATUS_SUCCESS);
   auto* kbm = driver.get();
   input.AddDriver(std::move(driver));
   ui::ImGuiDrawer drawer(&fixture.window, 100);
@@ -210,6 +244,8 @@ TEST_CASE("Title changes do not create an unsolicited capture request",
   ApplySettingsToCvars(settings);
   // No native registration. Positive F8 restoration is checked in-game.
   KbmInputDriver driver(&fixture.window, 1);
+  driver.ApplySettings(fixture.driver.GetSettings());
+  REQUIRE(driver.Setup() == X_STATUS_SUCCESS);
   driver.BeginTitleTransition();
   REQUIRE_FALSE(driver.GetDiagnostics().capture_requested);
   driver.BeginTitleTransition();
@@ -290,6 +326,7 @@ TEST_CASE("KBM overlay remains passive after the last host dialog closes",
   InputSystem input_system(&fixture.window);
   auto driver = std::make_unique<KbmInputDriver>(&fixture.window, 1);
   driver->ApplySettings(fixture.driver.GetSettings());
+  REQUIRE(driver->Setup() == X_STATUS_SUCCESS);
   auto* kbm = driver.get();
   input_system.AddDriver(std::move(driver));
   ui::ImGuiDrawer drawer(&fixture.window, 100);
@@ -369,6 +406,7 @@ TEST_CASE("XAM closing-input filtering does not advance KBM polling",
   InputSystem input_system(&fixture.window);
   auto driver = std::make_unique<KbmInputDriver>(&fixture.window, 1);
   driver->ApplySettings(fixture.driver.GetSettings());
+  REQUIRE(driver->Setup() == X_STATUS_SUCCESS);
   auto* kbm = driver.get();
   input_system.AddDriver(std::move(driver));
   kbm->SetHostInputSuspended(true);
@@ -420,6 +458,101 @@ TEST_CASE("Capture hotkey binding ignores mouse buttons and keeps waiting",
   fixture.window.MouseDown(ui::MouseEvent::Button::kLeft);
   REQUIRE(fixture.driver.ConsumeBindingCaptureResult().value == "Mouse.Left");
   REQUIRE(fixture.State().gamepad.buttons == 0);
+}
+
+TEST_CASE("KBM respects host shortcut ownership and allows explicit chords",
+          "[kbm][lifecycle]") {
+  DriverFixture fixture;
+  using Key = ui::VirtualKey;
+  auto settings = fixture.driver.GetSettings();
+  settings.keybind_a = "Shift+Key.F6";
+  fixture.driver.ApplySettings(settings);
+
+  ui::KeyEvent bare(&fixture.window, Key::kF6, 1, false, false, false, false,
+                    false);
+  REQUIRE_FALSE(fixture.driver.TryHandlePriorityKey(bare, true, true));
+
+  fixture.window.Key(Key::kShift, true);
+  ui::KeyEvent chord(&fixture.window, Key::kF6, 1, false, true, false, false,
+                     false);
+  REQUIRE(fixture.driver.TryHandlePriorityKey(chord, true, true));
+  REQUIRE(fixture.State().gamepad.buttons & X_INPUT_GAMEPAD_A);
+  fixture.driver.SetHostInputSuspended(true);
+  fixture.driver.SetHostInputSuspended(false);
+  REQUIRE_FALSE(fixture.State().gamepad.buttons & X_INPUT_GAMEPAD_A);
+  fixture.window.Key(Key::kShift, false);
+  REQUIRE_FALSE(fixture.State().gamepad.buttons & X_INPUT_GAMEPAD_A);
+  ui::KeyEvent repeat(&fixture.window, Key::kF6, 1, true, false, false, false,
+                      false);
+  REQUIRE(fixture.driver.TryHandlePriorityKey(repeat, true, true));
+  REQUIRE(fixture.driver.TryHandlePriorityKey(repeat, false, true));
+  REQUIRE_FALSE(fixture.State().gamepad.buttons & X_INPUT_GAMEPAD_A);
+  REQUIRE_FALSE(fixture.driver.TryHandlePriorityKey(bare, true, true));
+}
+
+TEST_CASE("KBM binding capture owns shortcuts and generated characters",
+          "[kbm][lifecycle]") {
+  DriverFixture fixture;
+  using Key = ui::VirtualKey;
+  using Status = KbmInputDriver::BindingCaptureStatus;
+  fixture.driver.SetHostInputSuspended(true);
+  fixture.driver.BeginBindingCapture();
+  ui::KeyEvent reserved(&fixture.window, Key::kF6, 1, false, false, false,
+                        false, false);
+  REQUIRE(fixture.driver.TryHandlePriorityKey(reserved, true, true));
+  REQUIRE(fixture.driver.ConsumeBindingCaptureResult().status ==
+          Status::kConflict);
+  REQUIRE(fixture.driver.TryHandlePriorityKey(reserved, false, true));
+
+  ui::KeyEvent system_close(&fixture.window, Key::kF4, 1, false, false, false,
+                            true, false, 0x3E, false, true);
+  REQUIRE_FALSE(fixture.driver.TryHandlePriorityKey(system_close, true, true));
+
+  ui::KeyEvent letter(&fixture.window, Key::kG, 1, false, false, false, true,
+                      false, 0x22, false, true);
+  REQUIRE(fixture.driver.TryHandlePriorityKey(letter, true, true));
+  auto result = fixture.driver.ConsumeBindingCaptureResult();
+  REQUIRE(result.status == Status::kCaptured);
+  REQUIRE(result.value == "Alt+Key.G");
+  ui::KeyEvent character(&fixture.window, Key::kG, 1, false, false, false, true,
+                         false, 0x22, false, true);
+  character.set_unicode('g');
+  fixture.driver.HandlePriorityCharacter(character);
+  REQUIRE(character.is_handled());
+  REQUIRE(fixture.driver.TryHandlePriorityKey(letter, false, true));
+  fixture.driver.SetHostInputSuspended(false);
+  REQUIRE(fixture.State().gamepad.buttons == 0);
+}
+
+TEST_CASE("Xenia global and per-title configs leave KBM settings alone",
+          "[kbm][lifecycle]") {
+  ScopedReportDirectory directory;
+  const auto global = directory.path / "xenia-canary.config.toml";
+  const auto per_title = directory.path / "config";
+  REQUIRE(std::filesystem::create_directory(per_title));
+  const auto title = per_title / "12345678.config.toml";
+  for (const auto& path : {global, title}) {
+    std::ofstream file(path);
+    file << "[HID.KBM]\n"
+            "kbm_enabled = false\n"
+            "raw_mouse_dpi = 5000.0\n"
+            "raw_mouse_capture_toggle_key = \"Key.F7\"\n";
+    REQUIRE(file.good());
+  }
+  KbmSettings settings;
+  settings.enabled = true;
+  settings.raw_mouse_dpi = 3200;
+  settings.raw_mouse_capture_toggle_key = "Key.F8";
+  ApplySettingsToCvars(settings);
+  config::SetupConfig(directory.path);
+  REQUIRE(GetSettingsFromCvars().enabled);
+  REQUIRE(GetSettingsFromCvars().raw_mouse_dpi == 3200);
+  config::LoadGameConfig("12345678");
+  const auto actual = GetSettingsFromCvars();
+  REQUIRE(actual.enabled);
+  REQUIRE(actual.raw_mouse_dpi == 3200);
+  REQUIRE(actual.raw_mouse_capture_toggle_key == "Key.F8");
+  config::SetupConfig({});
 }
 
 TEST_CASE("Unsupported keyboard keys do not clear a pending binding",

@@ -239,6 +239,9 @@ XE_LOCALIZATION_STRING(
     "without a backup; Cancel leaves it untouched.")
 XE_LOCALIZATION_STRING(kKbmUnbound, "Unbound")
 XE_LOCALIZATION_STRING(kKbmBindEscape, "Bind Escape")
+XE_LOCALIZATION_STRING(
+    kKbmHostShortcutConflict,
+    "Reserved shortcut. Choose another key or modifier combination.")
 XE_LOCALIZATION_STRING(kKbmCancelCapture, "Cancel capture")
 XE_LOCALIZATION_STRING(
     kKbmSnapshot, "Last gameplay mouse sample (paused while settings are open)")

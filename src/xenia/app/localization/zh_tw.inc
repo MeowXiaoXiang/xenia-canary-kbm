@@ -212,6 +212,8 @@ XE_LOCALIZATION_STRING(
     "存會直接取代舊檔，不建立備份，取消則保留原檔。")
 XE_LOCALIZATION_STRING(kKbmUnbound, "未綁定")
 XE_LOCALIZATION_STRING(kKbmBindEscape, "綁定 Esc")
+XE_LOCALIZATION_STRING(kKbmHostShortcutConflict,
+                       "此快捷鍵已保留，請選擇其他按鍵或修飾鍵組合。")
 XE_LOCALIZATION_STRING(kKbmCancelCapture, "取消擷取")
 XE_LOCALIZATION_STRING(kKbmSnapshot,
                        "上次遊戲中的滑鼠輸入（設定視窗開啟時不更新）")

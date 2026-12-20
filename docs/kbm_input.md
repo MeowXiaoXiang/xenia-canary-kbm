@@ -82,6 +82,12 @@ Press **F8** to capture or release the mouse. Choose a different keyboard key
 or combination under **Mouse**, or clear the binding to disable the hotkey.
 Enable **Capture mouse when KBM Controller starts** to request it on startup.
 
+Xenia's existing shortcuts remain reserved. For example, F6 opens display
+settings and Shift+F6 can be assigned to a controller button. The capture
+hotkey matches its exact modifier combination and takes priority over
+controller bindings using that combination. Windows shortcuts such as Alt+Tab
+and Alt+F4 retain their usual behavior.
+
 Capture hides and clips the cursor. Losing focus releases it, and returning
 can restore capture if it was requested. Host dialogs pause gameplay input.
 If capture feels stuck after leaving an overlay, release it, focus Xenia,

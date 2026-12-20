@@ -87,7 +87,10 @@ Regular controller bindings also support the `_` (lowercase) and `^`
 (uppercase) case prefixes. `Key.K` and `Ctrl+Key.K` may both activate when
 Ctrl+K is held. Bare key names and Windows virtual-key tokens such as `VK_*`
 and `0xNN` are rejected. The mouse capture hotkey accepts one keyboard key
-or chord, or an empty binding to disable it. The upstream `keybind_*` fields
+or chord, or an empty binding to disable it. Capture hotkeys match exact
+modifier combinations. New assignments reject reserved Xenia and Windows
+shortcuts. An explicitly different chord can override the host's broader
+key match, such as Shift+F6 while a title is running. The upstream `keybind_*` fields
 in Xenia's main configuration belong to the separate keyboard driver.
 
 ## Input report format
@@ -284,6 +287,7 @@ verify native Windows event ordering or a game's camera response.
 | Overlay title transitions | With the saved overlay enabled, launch and stop a game, try an invalid launch, and switch executables. Repeat with KBM settings open and discard draft overlay changes. | A successful launch enables the saved overlay; stopping or failing to launch removes it unless settings are open. The settings preview follows the draft, and closing settings restores the saved preference. No previous title statistics remain. |
 | Other host windows | Open controller hotkey help or use a physical controller to select a recent title while KBM settings contain draft edits. Close the additional dialog. | The KBM settings and draft remain open, input stays suspended, and the overlay follows the settings preview. |
 | Binding capture | Capture a key, mouse button, and modifier chord; cancel capture with Escape. | Correct binding names, working cancellation, and no unintended controller input while the dialog is open. |
+| Keyboard shortcut ownership | In a game, assign Shift+F6 to a controller button. Press F6 and Shift+F6 separately. Attempt to bind F6 alone, then try another key. | F6 opens display settings; Shift+F6 controls the game; reserved shortcut capture remains waiting. Alt+Tab and Alt+F4 retain Windows behavior. |
 | Capture hotkey binding | Start capturing the hotkey, click a mouse button, then press a keyboard key or chord. | Mouse buttons do not finish the hotkey capture; the supported keyboard input does. Regular controller bindings still accept mouse buttons. |
 | Unsupported binding key | While capturing a controller binding, press an unsupported key, then a supported key. | Capture keeps waiting after the unsupported key; the original binding is not silently cleared. |
 | Save and cancel | Edit a setting, save it, reopen, then edit and cancel. | Draft edits affect preview only; cancellation retains the last successfully activated settings. |

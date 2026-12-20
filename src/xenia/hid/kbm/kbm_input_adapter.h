@@ -19,6 +19,9 @@ namespace xe::hid::kbm {
 // ui::VirtualKey values. The original scan code distinguishes left and right
 // modifiers without changing the upstream keyboard driver's event key.
 KbmInputCode ToKbmInputCode(const ui::KeyEvent& event);
+bool IsHostShortcut(const KbmChord& chord);
+bool IsHostShortcutKey(KbmInputCode input);
+bool IsSystemShortcut(const KbmChord& chord);
 
 }  // namespace xe::hid::kbm
 

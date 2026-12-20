@@ -73,6 +73,10 @@ class KeyboardInputDriver : public InputDriver {
     explicit KeyboardWindowInputListener(KeyboardInputDriver& driver)
         : driver_(driver) {}
 
+    bool AcceptsSystemKeys() const override {
+      return driver_.extension_ &&
+             !driver_.extension_->UsesGenericKeyboardMode();
+    }
     void OnKeyDown(ui::KeyEvent& e) override;
     void OnKeyUp(ui::KeyEvent& e) override;
     void OnKeyChar(ui::KeyEvent& e) override;
@@ -110,6 +114,7 @@ class KeyboardInputDriver : public InputDriver {
   void OnKey(ui::KeyEvent& e, bool is_down);
 
   void OnChar(ui::KeyEvent& e);
+  void DetachInputListener();
 
   xe::global_critical_region global_critical_region_;
 
@@ -117,6 +122,7 @@ class KeyboardInputDriver : public InputDriver {
   std::vector<KeyBinding> key_bindings_;
 
   KeyboardWindowInputListener window_input_listener_;
+  bool input_listener_attached_ = false;
   KeyboardInputExtension* extension_ = nullptr;
 
   uint32_t packet_number_ = 1;

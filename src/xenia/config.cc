@@ -112,6 +112,10 @@ void ReadConfig(const std::filesystem::path& file_path,
   defaults_date_cvar->SetConfigValue(0);
   for (auto& it : *cvar::ConfigVars) {
     auto config_var = static_cast<cvar::IConfigVar*>(it.second);
+    // KBM has its own transactional configuration in kbm.toml.
+    if (config_var->category() == "HID.KBM") {
+      continue;
+    }
     toml::path config_key =
         toml::path(config_var->category() + "." + config_var->name());
 
@@ -155,6 +159,10 @@ void ReadGameConfig(const std::filesystem::path& file_path) {
   const auto config = ParseConfig(file_path);
   for (auto& it : *cvar::ConfigVars) {
     auto config_var = static_cast<cvar::IConfigVar*>(it.second);
+    // KBM has its own transactional configuration in kbm.toml.
+    if (config_var->category() == "HID.KBM") {
+      continue;
+    }
     toml::path config_key =
         toml::path(config_var->category() + "." + config_var->name());
 

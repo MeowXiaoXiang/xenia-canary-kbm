@@ -144,6 +144,8 @@ KbmInputDriver::KbmInputDriver(xe::ui::Window* window, size_t window_z_order)
 }
 
 KbmInputDriver::~KbmInputDriver() {
+  DetachInputListener();
+  platform_input_.DetachWindowListener();
   StopMousePreview();
   platform_input_.SetCaptureRequested(false);
   platform_input_.ReleaseCapture();
@@ -151,11 +153,16 @@ KbmInputDriver::~KbmInputDriver() {
 }
 
 X_STATUS KbmInputDriver::Setup() {
+  const X_STATUS result = KeyboardInputDriver::Setup();
+  if (XFAILED(result)) {
+    return result;
+  }
+  platform_input_.AttachWindowListener();
   KbmSettings settings = GetSettings();
   if (settings.raw_mouse && settings.enabled) {
     platform_input_.RegisterRawMouse();
   }
-  if (platform_input_.raw_mouse_registered() &&
+  if (settings.enabled && settings.raw_mouse &&
       settings.raw_mouse_capture_on_start) {
     platform_input_.SetCaptureRequested(true);
     window()->app_context().CallInUIThreadSynchronous(
@@ -196,7 +203,8 @@ void KbmInputDriver::ApplySettings(const KbmSettings& source_settings) {
   StopMousePreview();
   const bool should_register = settings.raw_mouse && settings.enabled;
   if (should_register) {
-    platform_input_.RegisterRawMouse();
+    platform_input_.RegisterRawMouse(platform_input_.capture_active());
+    platform_input_.ApplyCapture();
   } else {
     platform_input_.UnregisterRawMouse();
   }
@@ -450,6 +458,13 @@ bool KbmInputDriver::CompleteBindingCapture(BindingCaptureStatus status,
         (!binding_capture_allow_mouse_ && IsMouseInputCode(chord.input))) {
       return false;
     }
+    const bool default_capture =
+        !binding_capture_allow_mouse_ && value == "Key.F8";
+    if ((!default_capture && IsHostShortcut(chord)) ||
+        IsSystemShortcut(chord)) {
+      binding_capture_result_ = {BindingCaptureStatus::kConflict, {}};
+      return false;
+    }
   }
   binding_capture_active_ = false;
   binding_capture_result_.status = status;
@@ -596,95 +611,199 @@ void KbmInputDriver::ApplyGamepadState(uint32_t, X_INPUT_STATE* out_state) {
   out_state->gamepad.thumb_ry = controller_state.thumb_ry;
 }
 
-void KbmInputDriver::OnKey(ui::KeyEvent& e, bool is_down) {
-  if (title_transition_) {
-    return;
+bool KbmInputDriver::TryHandlePriorityKey(ui::KeyEvent& e, bool is_down,
+                                          bool title_active) {
+  const KbmInputCode code = ToKbmInputCode(e);
+  auto& route = key_routes_[static_cast<size_t>(code)];
+  const size_t scan = e.scan_code() + (e.extended() ? 256 : 0);
+  const bool modifier = IsModifierInputCode(code);
+  const bool alt_key = e.virtual_key() == ui::VirtualKey::kMenu;
+  if (is_down && !e.prev_state()) {
+    // A fresh press supersedes any ownership whose release wasn't delivered
+    // while focus was elsewhere.
+    route = KeyRoute::kNone;
+    if (alt_key) {
+      suppress_alt_release_ = false;
+    }
   }
-  if (is_down && !e.prev_state() &&
-      e.virtual_key() == ui::VirtualKey::kEscape &&
-      platform_input_.preview_capture_active()) {
-    StopMousePreview();
+  auto consume = [&] {
+    if (is_down && e.scan_code()) {
+      priority_character_scans_.set(scan);
+    }
+    if (is_down && e.is_alt_pressed() && !alt_key) {
+      suppress_alt_release_ = true;
+    }
     e.set_handled(true);
-    return;
-  }
-  const KbmInputCode input_code = ToKbmInputCode(e);
-  // A repeat queued across a focus or UI reset isn't a new press.
-  if (is_down && e.prev_state() &&
-      !GetInputStateSnapshot().IsPressed(input_code)) {
-    return;
-  }
-  const bool is_modifier = IsModifierInputCode(input_code);
-  SetInputPressed(input_code, is_down);
-  SetInputCapsLock(e.is_capital_pressed());
-  const KbmModifiers modifiers = GetInputStateSnapshot().modifiers();
-  if (is_down && !e.prev_state() && !is_modifier) {
-    if (input_code == KbmInputCode::kEscape) {
-      if (CompleteBindingCapture(BindingCaptureStatus::kCancelled)) {
-        e.set_handled(true);
-        return;
-      }
-    } else {
-      KbmChord chord;
-      chord.input = input_code;
-      chord.shift = modifiers.shift;
-      chord.ctrl = modifiers.ctrl;
-      chord.alt = modifiers.alt;
-      chord.super = modifiers.super;
-      if (CompleteBindingCapture(BindingCaptureStatus::kCaptured,
-                                 FormatKbmChord(chord))) {
-        e.set_handled(true);
-        return;
+    return true;
+  };
+
+  if (route != KeyRoute::kNone) {
+    if (route == KeyRoute::kController ||
+        (route == KeyRoute::kExclusive && modifier && !is_down)) {
+      SetInputPressed(code, is_down);
+      UpdateControllerKeystrokes(code, is_down, e.prev_state());
+    }
+    if (!is_down) {
+      route = KeyRoute::kNone;
+      if (alt_key) {
+        suppress_alt_release_ = false;
       }
     }
-  } else if (!is_down && is_modifier) {
-    KbmChord chord;
-    chord.input = input_code;
-    if (CompleteBindingCapture(BindingCaptureStatus::kCaptured,
-                               FormatKbmChord(chord))) {
-      e.set_handled(true);
-      return;
-    }
+    return consume();
+  }
+  if (!is_down && alt_key && suppress_alt_release_) {
+    suppress_alt_release_ = false;
+    SetInputPressed(code, false);
+    UpdateControllerKeystrokes();
+    return consume();
+  }
+  if (is_down && e.scan_code()) {
+    priority_character_scans_.reset(scan);
+  }
+  if (title_transition_ || !window()->HasFocus()) {
+    return false;
   }
 
-  KbmSettings settings;
-  KbmChord capture_toggle;
+  const auto modifiers = GetInputStateSnapshot().modifiers();
+  KbmChord chord{code, e.is_shift_pressed() || modifiers.shift,
+                 e.is_ctrl_pressed() || modifiers.ctrl,
+                 e.is_alt_pressed() || modifiers.alt, modifiers.super};
+  if (modifier) {
+    // A modifier used as the primary key isn't an additional modifier.
+    chord.shift &= code != KbmInputCode::kShift &&
+                   code != KbmInputCode::kLeftShift &&
+                   code != KbmInputCode::kRightShift;
+    chord.ctrl &= code != KbmInputCode::kCtrl &&
+                  code != KbmInputCode::kLeftCtrl &&
+                  code != KbmInputCode::kRightCtrl;
+    chord.alt &= code != KbmInputCode::kAlt && code != KbmInputCode::kLeftAlt &&
+                 code != KbmInputCode::kRightAlt;
+    chord.super &= code != KbmInputCode::kSuper &&
+                   code != KbmInputCode::kLeftSuper &&
+                   code != KbmInputCode::kRightSuper;
+  }
+  if (IsSystemShortcut(chord)) {
+    return false;
+  }
+
+  if (platform_input_.preview_capture_active() && is_down &&
+      (code == KbmInputCode::kEscape || code == KbmInputCode::kEnter ||
+       code == KbmInputCode::kSpace)) {
+    route = KeyRoute::kExclusive;
+    StopMousePreview();
+    return consume();
+  }
+
+  bool capturing;
+  {
+    auto lock = global_critical_region_.Acquire();
+    capturing = binding_capture_active_;
+  }
+  if (capturing) {
+    if (modifier) {
+      SetInputPressed(code, is_down);
+    }
+    if (is_down) {
+      // Modifier release can finish a single-modifier binding.
+      if (!modifier && !e.prev_state()) {
+        CompleteBindingCapture(code == KbmInputCode::kEscape
+                                   ? BindingCaptureStatus::kCancelled
+                                   : BindingCaptureStatus::kCaptured,
+                               FormatKbmChord(chord));
+      }
+      if (!modifier) {
+        route = KeyRoute::kExclusive;
+      }
+    } else if (modifier) {
+      CompleteBindingCapture(BindingCaptureStatus::kCaptured,
+                             FormatKbmChord(chord));
+    }
+    return consume();
+  }
+
+  if (!is_down || e.prev_state() || host_input_suspended_) {
+    return false;
+  }
+  bool capture_match = false;
+  bool controller_match = false;
   {
     auto lock = settings_critical_region_.Acquire();
-    settings = settings_;
-    capture_toggle = raw_mouse_capture_toggle_;
-  }
-  if (is_down && !e.prev_state() &&
-      capture_toggle.input != KbmInputCode::kNone &&
-      input_code == capture_toggle.input) {
-    XELOGI(
-        "kbm: capture hotkey received; enabled={}, registered={}, "
-        "UI suspended={}, shift={}, ctrl={}, alt={}.",
-        settings.enabled, platform_input_.raw_mouse_registered(),
-        host_input_suspended_.load(), modifiers.shift, modifiers.ctrl,
-        modifiers.alt);
-  }
-  if (settings.raw_mouse && platform_input_.raw_mouse_registered() &&
-      !host_input_suspended_ && capture_toggle.input != KbmInputCode::kNone &&
-      input_code == capture_toggle.input &&
-      ModifiersMatch(capture_toggle.shift, capture_toggle.ctrl,
-                     capture_toggle.alt, capture_toggle.super, modifiers.shift,
-                     modifiers.ctrl, modifiers.alt, modifiers.super)) {
-    e.set_handled(true);
-    if (is_down && !e.prev_state()) {
-      ToggleRawMouseCapture();
+    if (!settings_.enabled) {
+      return false;
     }
-    return;
+    auto matches = [&](KbmInputCode input, bool shift, bool ctrl, bool alt,
+                       bool super) {
+      KbmInputState pressed;
+      pressed.SetPressed(code, true);
+      return pressed.IsPressed(input) && shift == chord.shift &&
+             ctrl == chord.ctrl && alt == chord.alt && super == chord.super;
+    };
+    capture_match =
+        settings_.raw_mouse &&
+        matches(raw_mouse_capture_toggle_.input,
+                raw_mouse_capture_toggle_.shift, raw_mouse_capture_toggle_.ctrl,
+                raw_mouse_capture_toggle_.alt, raw_mouse_capture_toggle_.super);
+    // Xenia owns its documented combinations. An explicitly different
+    // chord may use a key that the host otherwise handles regardless of
+    // modifiers.
+    if (title_active && !IsHostShortcut(chord)) {
+      const bool host_key =
+          IsHostShortcutKey(code) ||
+          (e.virtual_key() == ui::VirtualKey::kO && chord.ctrl) ||
+          e.is_system_key();
+      if (host_key) {
+        for (const auto& binding : key_bindings_) {
+          if (matches(binding.input_code, binding.shift, binding.ctrl,
+                      binding.alt, binding.super)) {
+            controller_match = true;
+            break;
+          }
+        }
+      }
+    }
   }
+  if (capture_match) {
+    route = KeyRoute::kExclusive;
+    SetInputPressed(code, false);
+    UpdateControllerKeystrokes();
+    ToggleRawMouseCapture();
+    return consume();
+  }
+  if (controller_match) {
+    route = KeyRoute::kController;
+    SetInputPressed(code, true);
+    SetInputCapsLock(e.is_capital_pressed());
+    UpdateControllerKeystrokes(code, true, false);
+    return consume();
+  }
+  return false;
+}
 
-  if (IsMouseInputCode(input_code) &&
-      (!platform_input_.capture_active() || host_input_suspended_)) {
-    return;
+void KbmInputDriver::HandlePriorityCharacter(ui::KeyEvent& e) {
+  const size_t scan = e.scan_code() + (e.extended() ? 256 : 0);
+  if (e.scan_code() && priority_character_scans_.test(scan)) {
+    e.set_handled(true);
   }
+}
 
-  if (!settings.enabled || host_input_suspended_) {
+void KbmInputDriver::OnKey(ui::KeyEvent& e, bool is_down) {
+  if (TryHandlePriorityKey(e, is_down, false) || title_transition_) {
     return;
   }
-  UpdateControllerKeystrokes(input_code, is_down, e.prev_state());
+  const KbmInputCode code = ToKbmInputCode(e);
+  // Leave unclaimed system combinations to Windows, while tracking Alt.
+  if ((e.is_system_key() && !IsModifierInputCode(code)) ||
+      (e.is_ctrl_pressed() && code == KbmInputCode::kEscape)) {
+    return;
+  }
+  if (is_down && e.prev_state() && !GetInputStateSnapshot().IsPressed(code)) {
+    return;
+  }
+  SetInputPressed(code, is_down);
+  SetInputCapsLock(e.is_capital_pressed());
+  if (!host_input_suspended_) {
+    UpdateControllerKeystrokes(code, is_down, e.prev_state());
+  }
 }
 
 void KbmInputDriver::UpdateControllerKeystrokes(KbmInputCode changed_code,
@@ -881,6 +1000,14 @@ void KbmInputDriver::ResetInputState() {
   }
   auto input_lock = input_state_critical_region_.Acquire();
   input_state_.Reset();
+  // Neutralize gameplay input, but keep swallowing repeats and the release
+  // of keys already owned by KBM. A new press replaces a stale route.
+  for (auto& route : key_routes_) {
+    if (route == KeyRoute::kController) {
+      route = KeyRoute::kExclusive;
+    }
+  }
+  priority_character_scans_.reset();
 }
 
 KbmInputState KbmInputDriver::GetInputStateSnapshot() const {

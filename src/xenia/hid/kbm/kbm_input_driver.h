@@ -10,6 +10,7 @@
 #ifndef XENIA_HID_KBM_KBM_INPUT_DRIVER_H_
 #define XENIA_HID_KBM_KBM_INPUT_DRIVER_H_
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -36,7 +37,13 @@ namespace kbm {
 class KbmInputDriver final : public keyboard::KeyboardInputDriver,
                              public keyboard::KeyboardInputExtension {
  public:
-  enum class BindingCaptureStatus { kNone, kCaptured, kCleared, kCancelled };
+  enum class BindingCaptureStatus {
+    kNone,
+    kCaptured,
+    kCleared,
+    kCancelled,
+    kConflict
+  };
 
   struct BindingCaptureResult {
     BindingCaptureStatus status = BindingCaptureStatus::kNone;
@@ -90,6 +97,8 @@ class KbmInputDriver final : public keyboard::KeyboardInputDriver,
   // UI thread only. Keep native capture released until the launch completes.
   void BeginTitleTransition();
   void EndTitleTransition(bool launched);
+  bool TryHandlePriorityKey(ui::KeyEvent& e, bool is_down, bool title_active);
+  void HandlePriorityCharacter(ui::KeyEvent& e);
   void BeginBindingCapture(bool allow_mouse = true);
   BindingCaptureResult ConsumeBindingCaptureResult();
   void CancelBindingCapture();
@@ -167,6 +176,10 @@ class KbmInputDriver final : public keyboard::KeyboardInputDriver,
   BindingCaptureResult binding_capture_result_;
   std::vector<KeyBinding> key_bindings_;
   KbmInputState input_state_;
+  enum class KeyRoute { kNone, kExclusive, kController };
+  std::array<KeyRoute, KbmInputState::kCodeCount> key_routes_{};
+  std::bitset<512> priority_character_scans_;
+  bool suppress_alt_release_ = false;
   std::deque<X_INPUT_KEYSTROKE> controller_keystrokes_;
   KbmSettings settings_;
   KbmPollHistory poll_history_;

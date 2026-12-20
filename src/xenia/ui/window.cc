@@ -582,6 +582,13 @@ void Window::OnFocusUpdate(bool new_has_focus,
   }
 }
 
+void Window::OnMouseCaptureLost(
+    WindowDestructionReceiver& destruction_receiver) {
+  UIEvent e(this);
+  SendEventToListeners([&e](auto listener) { listener->OnMouseCaptureLost(e); },
+                       destruction_receiver);
+}
+
 void Window::OnPaint(bool force_paint) {
   if (is_painting_) {
     return;
@@ -606,7 +613,9 @@ void Window::OnKeyDown(KeyEvent& e,
                        WindowDestructionReceiver& destruction_receiver) {
   PropagateEventThroughInputListeners(
       [&e](auto listener) {
-        listener->OnKeyDown(e);
+        if (!e.is_system_key() || listener->AcceptsSystemKeys()) {
+          listener->OnKeyDown(e);
+        }
         return e.is_handled();
       },
       destruction_receiver);
@@ -619,7 +628,9 @@ void Window::OnKeyUp(KeyEvent& e,
                      WindowDestructionReceiver& destruction_receiver) {
   PropagateEventThroughInputListeners(
       [&e](auto listener) {
-        listener->OnKeyUp(e);
+        if (!e.is_system_key() || listener->AcceptsSystemKeys()) {
+          listener->OnKeyUp(e);
+        }
         return e.is_handled();
       },
       destruction_receiver);
@@ -632,7 +643,9 @@ void Window::OnKeyChar(KeyEvent& e,
                        WindowDestructionReceiver& destruction_receiver) {
   PropagateEventThroughInputListeners(
       [&e](auto listener) {
-        listener->OnKeyChar(e);
+        if (!e.is_system_key() || listener->AcceptsSystemKeys()) {
+          listener->OnKeyChar(e);
+        }
         return e.is_handled();
       },
       destruction_receiver);

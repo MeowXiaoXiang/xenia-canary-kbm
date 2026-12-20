@@ -168,6 +168,11 @@ class EmulatorWindow {
     void OnFileDrop(ui::FileDropEvent& e) override;
 
     void OnKeyDown(ui::KeyEvent& e) override;
+#if XE_PLATFORM_WIN32
+    bool AcceptsSystemKeys() const override { return true; }
+    void OnKeyUp(ui::KeyEvent& e) override;
+    void OnKeyChar(ui::KeyEvent& e) override;
+#endif
 
     void OnMouseDown(ui::MouseEvent& e) override;
     void OnMouseUp(ui::MouseEvent& e) override;

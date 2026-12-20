@@ -988,15 +988,20 @@ bool Win32Window::HandleKeyboard(
       this, VirtualKey(wParam), lParam & 0xFFFF, !!(lParam & (LPARAM(1) << 30)),
       !!(GetKeyState(VK_SHIFT) & 0x8000), !!(GetKeyState(VK_CONTROL) & 0x8000),
       !!(GetKeyState(VK_MENU) & 0x8000), !!(GetKeyState(VK_CAPITAL) & 0x1),
-      uint8_t((lParam >> 16) & 0xFF), !!(lParam & (LPARAM(1) << 24)));
+      uint8_t((lParam >> 16) & 0xFF), !!(lParam & (LPARAM(1) << 24)),
+      message == WM_SYSKEYDOWN || message == WM_SYSKEYUP ||
+          message == WM_SYSCHAR);
   switch (message) {
     case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
       OnKeyDown(e, destruction_receiver);
       break;
     case WM_KEYUP:
+    case WM_SYSKEYUP:
       OnKeyUp(e, destruction_receiver);
       break;
-    case WM_CHAR: {
+    case WM_CHAR:
+    case WM_SYSCHAR: {
       // Guarantee input driver receives the unicode corresponding to its
       // virtual key.
       e.set_virtual_key(VirtualKey::kNone);
@@ -1250,6 +1255,14 @@ LRESULT Win32Window::WndProc(HWND hWnd, UINT message, WPARAM wParam,
         if (destruction_receiver.IsWindowDestroyedOrClosed()) {
           break;
         }
+      }
+    } break;
+
+    case WM_CAPTURECHANGED: {
+      WindowDestructionReceiver destruction_receiver(this);
+      OnMouseCaptureLost(destruction_receiver);
+      if (destruction_receiver.IsWindowDestroyedOrClosed()) {
+        break;
       }
     } break;
 

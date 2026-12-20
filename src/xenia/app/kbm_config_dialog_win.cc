@@ -22,6 +22,7 @@
 #include "xenia/app/emulator_window.h"
 #include "xenia/app/localization.h"
 #include "xenia/hid/input_system.h"
+#include "xenia/hid/kbm/kbm_input_adapter.h"
 #include "xenia/hid/kbm/kbm_input_driver.h"
 
 namespace xe::app {
@@ -337,7 +338,11 @@ struct EmaHud {
 KbmConfigDialog::KbmConfigDialog(ui::ImGuiDrawer* imgui_drawer,
                                  EmulatorWindow& emulator_window)
     : ui::ImGuiDialog(imgui_drawer), emulator_window_(emulator_window) {
-  settings_ = hid::kbm::GetSettingsFromCvars();
+  if (auto* driver = GetDriver()) {
+    settings_ = driver->GetSettings();
+  } else {
+    settings_ = hid::kbm::GetSettingsFromCvars();
+  }
   saved_ = hid::kbm::GetConfigState() == hid::kbm::KbmConfigState::kCompatible;
 }
 
@@ -399,6 +404,7 @@ void KbmConfigDialog::StartBindingCapture(std::string* target, bool append,
   if (auto* driver = GetDriver()) {
     driver->StopMousePreview();
   }
+  binding_capture_conflict_ = false;
   binding_capture_target_ = target;
   binding_capture_append_ = append;
   binding_capture_index_ = index;
@@ -409,6 +415,7 @@ void KbmConfigDialog::StartBindingCapture(std::string* target, bool append,
 }
 
 void KbmConfigDialog::CancelBindingCapture() {
+  binding_capture_conflict_ = false;
   if (auto* driver = GetDriver()) {
     driver->CancelBindingCapture();
   }
@@ -425,7 +432,11 @@ bool KbmConfigDialog::HandleBindingCaptureResult() {
   const auto result = driver->ConsumeBindingCaptureResult();
   using Status = hid::kbm::KbmInputDriver::BindingCaptureStatus;
   switch (result.status) {
+    case Status::kConflict:
+      binding_capture_conflict_ = true;
+      return false;
     case Status::kCaptured:
+      binding_capture_conflict_ = false;
       if (binding_capture_index_ >= 0) {
         auto tokens = BindingTokens(*binding_capture_target_);
         if (size_t(binding_capture_index_) < tokens.size()) {
@@ -540,7 +551,19 @@ bool KbmConfigDialog::DrawBinding(const char* id, std::string& binding,
           StartBindingCapture(&binding, false, int(i));
         }
         if (ImGui::IsItemHovered()) {
-          Tooltip(Tr(tooltip), label.c_str());
+          std::string_view token = tokens[i];
+          if (!token.empty() &&
+              (token.front() == '_' || token.front() == '^')) {
+            token.remove_prefix(1);
+          }
+          hid::kbm::KbmChord chord;
+          const bool capture_default = !allow_alternatives && token == "Key.F8";
+          const bool reserved =
+              !capturing_token && hid::kbm::ParseKbmChord(token, chord) &&
+              ((!capture_default && hid::kbm::IsHostShortcut(chord)) ||
+               hid::kbm::IsSystemShortcut(chord));
+          Tooltip(Tr(reserved ? StringId::kKbmHostShortcutConflict : tooltip),
+                  label.c_str());
         }
         ImGui::PopID();
       }
@@ -575,6 +598,9 @@ bool KbmConfigDialog::DrawBinding(const char* id, std::string& binding,
       ImGui::EndPopup();
     }
     ImGui::EndTable();
+  }
+  if (capturing && binding_capture_conflict_) {
+    ImGui::TextWrapped("%s", Tr(StringId::kKbmHostShortcutConflict));
   }
   ImGui::PopID();
   return changed;
@@ -801,111 +827,118 @@ void KbmConfigDialog::UpdatePollHud(EmulatorWindow& window) {
     drawer.SetPassiveOverlay({});
     return;
   }
-  drawer.SetPassiveOverlay([window = &window, ema,
-                            active_processing = settings.mouse_processing,
-                            saved_overlay = settings.overlay,
-                            ema_hud = EmaHud{}, stats = PollStats{},
-                            window_ms = 0.0, next_refresh = 0.0,
-                            previously_open = false, mode_line = std::string{},
-                            coverage = std::string{},
-                            cells = std::array<std::string, 4>{},
-                            cell_widths = std::array<float, 4>{},
-                            grid_width = 0.0f]() mutable {
-    const auto* config = window->kbm_config_dialog_.get();
-    const bool preview = config && !config->IsClosing();
-    const bool title_open = window->kbm_title_active_;
-    if (title_open != previously_open) {
-      previously_open = title_open;
-      next_refresh = 0;
-    }
-    if (!preview &&
-        (!title_open || window->imgui_drawer()->IsAnyDialogOpen())) {
-      return;
-    }
-
-    const auto& overlay = preview ? config->settings_.overlay : saved_overlay;
-    const auto& processing =
-        preview ? config->settings_.mouse_processing : active_processing;
-    const bool processing_matches =
-        processing.mode == active_processing.mode &&
-        (ema ? processing.ema_tau_ms == active_processing.ema_tau_ms
-             : processing.fixed_window_ms == active_processing.fixed_window_ms);
-    auto* driver =
-        title_open && processing_matches ? FindKbmDriver(*window) : nullptr;
-    const auto no_data_id = !processing_matches
-                                ? StringId::kKbmPollHudSaveForLiveData
-                            : !title_open ? StringId::kKbmPollHudWaitingForGame
-                            : ema         ? StringId::kKbmPollHudEmaWaiting
-                                          : StringId::kKbmNoRecentPollIntervals;
-    const int corner = overlay.corner;
-    const double now = ImGui::GetTime();
-    if (ema) {
-      if (now >= next_refresh || ema_hud.tau_ms != processing.ema_tau_ms) {
-        next_refresh = now + 1.0 / 30.0;
-        ema_hud.tau_ms = processing.ema_tau_ms;
-        ema_hud.Refresh(driver);
-      }
-      const float opacity = 1.0f - overlay.ema_background_transparency * 0.01f;
-      ema_hud.Draw(corner, no_data_id, opacity);
-      return;
-    }
-
-    constexpr float cell_gap = 12;
-    if (now >= next_refresh || window_ms != processing.fixed_window_ms) {
-      next_refresh = now + 0.5;
-      window_ms = processing.fixed_window_ms;
-      mode_line = fmt::format("{} {:.1f} ms", Tr(StringId::kKbmModeFixedWindow),
-                              window_ms);
-      coverage.clear();
-      grid_width = 0;
-      stats.Read(driver);
-      if (!stats.intervals.empty()) {
-        coverage =
-            fmt::format("{} {:.1f}%", Tr(StringId::kKbmPollIntervalCoverage),
-                        stats.Coverage(window_ms));
-        const char* labels[] = {Tr(StringId::kKbmCurrentPollInterval),
-                                Tr(StringId::kKbmMedianPollInterval), "P95",
-                                "P99"};
-        const double values[] = {stats.latest_ms, stats.Percentile(0.5),
-                                 stats.Percentile(0.95),
-                                 stats.Percentile(0.99)};
-        const float value_width = ImGui::CalcTextSize(" 888.8 ms").x;
-        for (size_t i = 0; i < cells.size(); ++i) {
-          cells[i] = fmt::format("{} {:.1f} ms", labels[i], values[i]);
-          cell_widths[i] = ImGui::CalcTextSize(labels[i]).x + value_width;
-          grid_width += cell_widths[i] + (i ? cell_gap : 0);
+  drawer.SetPassiveOverlay(
+      [window = &window, ema, active_processing = settings.mouse_processing,
+       active_dpi = settings.raw_mouse_dpi,
+       active_full_speed = settings.raw_mouse_full_stick_speed_cm_s,
+       saved_overlay = settings.overlay, ema_hud = EmaHud{},
+       stats = PollStats{}, window_ms = 0.0, next_refresh = 0.0,
+       previously_open = false, mode_line = std::string{},
+       coverage = std::string{}, cells = std::array<std::string, 4>{},
+       cell_widths = std::array<float, 4>{}, grid_width = 0.0f]() mutable {
+        const auto* config = window->kbm_config_dialog_.get();
+        const bool preview = config && !config->IsClosing();
+        const bool title_open = window->kbm_title_active_;
+        if (title_open != previously_open) {
+          previously_open = title_open;
+          next_refresh = 0;
         }
-      }
-    }
+        if (!preview &&
+            (!title_open || window->imgui_drawer()->IsAnyDialogOpen())) {
+          return;
+        }
 
-    const char* no_data = Tr(no_data_id);
-    const float content_width = std::max(
-        ImGui::CalcTextSize(mode_line.c_str()).x +
-            (coverage.empty()
-                 ? 0
-                 : cell_gap + ImGui::CalcTextSize(coverage.c_str()).x),
-        stats.intervals.empty() ? ImGui::CalcTextSize(no_data).x : grid_width);
-    if (BeginPollHud(corner, content_width)) {
-      const float row_start = ImGui::GetCursorPosX();
-      const float row_width = ImGui::GetContentRegionAvail().x;
-      DrawPollHudHeading(mode_line, coverage);
-      if (stats.intervals.empty()) {
-        ImGui::TextWrapped("%s", no_data);
-      } else {
-        float offset = 0;
-        for (size_t i = 0; i < cells.size(); ++i) {
-          if (offset > 0 && offset + cell_widths[i] <= row_width) {
-            ImGui::SameLine(row_start + offset);
-          } else {
-            offset = 0;
+        const auto& overlay =
+            preview ? config->settings_.overlay : saved_overlay;
+        const auto& processing =
+            preview ? config->settings_.mouse_processing : active_processing;
+        const bool processing_matches =
+            processing.mode == active_processing.mode &&
+            (ema ? processing.ema_tau_ms == active_processing.ema_tau_ms &&
+                       (!preview ||
+                        (config->settings_.raw_mouse_dpi == active_dpi &&
+                         config->settings_.raw_mouse_full_stick_speed_cm_s ==
+                             active_full_speed))
+                 : processing.fixed_window_ms ==
+                       active_processing.fixed_window_ms);
+        auto* driver =
+            title_open && processing_matches ? FindKbmDriver(*window) : nullptr;
+        const auto no_data_id =
+            !processing_matches ? StringId::kKbmPollHudSaveForLiveData
+            : !title_open       ? StringId::kKbmPollHudWaitingForGame
+            : ema               ? StringId::kKbmPollHudEmaWaiting
+                                : StringId::kKbmNoRecentPollIntervals;
+        const int corner = overlay.corner;
+        const double now = ImGui::GetTime();
+        if (ema) {
+          if (now >= next_refresh || ema_hud.tau_ms != processing.ema_tau_ms) {
+            next_refresh = now + 1.0 / 30.0;
+            ema_hud.tau_ms = processing.ema_tau_ms;
+            ema_hud.Refresh(driver);
           }
-          ImGui::TextWrapped("%s", cells[i].c_str());
-          offset += cell_widths[i] + cell_gap;
+          const float opacity =
+              1.0f - overlay.ema_background_transparency * 0.01f;
+          ema_hud.Draw(corner, no_data_id, opacity);
+          return;
         }
-      }
-    }
-    ImGui::End();
-  });
+
+        constexpr float cell_gap = 12;
+        if (now >= next_refresh || window_ms != processing.fixed_window_ms) {
+          next_refresh = now + 0.5;
+          window_ms = processing.fixed_window_ms;
+          mode_line = fmt::format("{} {:.1f} ms",
+                                  Tr(StringId::kKbmModeFixedWindow), window_ms);
+          coverage.clear();
+          grid_width = 0;
+          stats.Read(driver);
+          if (!stats.intervals.empty()) {
+            coverage = fmt::format("{} {:.1f}%",
+                                   Tr(StringId::kKbmPollIntervalCoverage),
+                                   stats.Coverage(window_ms));
+            const char* labels[] = {Tr(StringId::kKbmCurrentPollInterval),
+                                    Tr(StringId::kKbmMedianPollInterval), "P95",
+                                    "P99"};
+            const double values[] = {stats.latest_ms, stats.Percentile(0.5),
+                                     stats.Percentile(0.95),
+                                     stats.Percentile(0.99)};
+            const float value_width = ImGui::CalcTextSize(" 888.8 ms").x;
+            for (size_t i = 0; i < cells.size(); ++i) {
+              cells[i] = fmt::format("{} {:.1f} ms", labels[i], values[i]);
+              cell_widths[i] = ImGui::CalcTextSize(labels[i]).x + value_width;
+              grid_width += cell_widths[i] + (i ? cell_gap : 0);
+            }
+          }
+        }
+
+        const char* no_data = Tr(no_data_id);
+        const float content_width = std::max(
+            ImGui::CalcTextSize(mode_line.c_str()).x +
+                (coverage.empty()
+                     ? 0
+                     : cell_gap + ImGui::CalcTextSize(coverage.c_str()).x),
+            stats.intervals.empty() ? ImGui::CalcTextSize(no_data).x
+                                    : grid_width);
+        if (BeginPollHud(corner, content_width)) {
+          const float row_start = ImGui::GetCursorPosX();
+          const float row_width = ImGui::GetContentRegionAvail().x;
+          DrawPollHudHeading(mode_line, coverage);
+          if (stats.intervals.empty()) {
+            ImGui::TextWrapped("%s", no_data);
+          } else {
+            float offset = 0;
+            for (size_t i = 0; i < cells.size(); ++i) {
+              if (offset > 0 && offset + cell_widths[i] <= row_width) {
+                ImGui::SameLine(row_start + offset);
+              } else {
+                offset = 0;
+              }
+              ImGui::TextWrapped("%s", cells[i].c_str());
+              offset += cell_widths[i] + cell_gap;
+            }
+          }
+        }
+        ImGui::End();
+      });
 }
 
 bool KbmConfigDialog::DrawMouseSettings() {

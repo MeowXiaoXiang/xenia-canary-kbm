@@ -388,6 +388,31 @@ void EmulatorWindow::EmulatorWindowListener::OnKeyDown(ui::KeyEvent& e) {
   emulator_window_.OnKeyDown(e);
 }
 
+#if XE_PLATFORM_WIN32
+void EmulatorWindow::EmulatorWindowListener::OnKeyUp(ui::KeyEvent& e) {
+  if (!emulator_window_.emulator_initialized_) {
+    return;
+  }
+  if (auto* input = emulator_window_.emulator()->input_system()) {
+    if (auto* driver = input->GetDriver<hid::kbm::KbmInputDriver>()) {
+      driver->TryHandlePriorityKey(e, false,
+                                   emulator_window_.kbm_title_active_);
+    }
+  }
+}
+
+void EmulatorWindow::EmulatorWindowListener::OnKeyChar(ui::KeyEvent& e) {
+  if (!emulator_window_.emulator_initialized_) {
+    return;
+  }
+  if (auto* input = emulator_window_.emulator()->input_system()) {
+    if (auto* driver = input->GetDriver<hid::kbm::KbmInputDriver>()) {
+      driver->HandlePriorityCharacter(e);
+    }
+  }
+}
+#endif
+
 void EmulatorWindow::EmulatorWindowListener::OnMouseDown(ui::MouseEvent& e) {
   emulator_window_.OnMouseDown(e);
 }
@@ -1202,6 +1227,19 @@ void EmulatorWindow::ApplyDisplayConfigForCvars() {
 
 void EmulatorWindow::OnKeyDown(ui::KeyEvent& e) {
   if (!emulator_initialized_) {
+    return;
+  }
+
+#if XE_PLATFORM_WIN32
+  if (auto* input = emulator_->input_system()) {
+    if (auto* driver = input->GetDriver<hid::kbm::KbmInputDriver>()) {
+      if (driver->TryHandlePriorityKey(e, true, kbm_title_active_)) {
+        return;
+      }
+    }
+  }
+#endif
+  if (e.is_system_key()) {
     return;
   }
 

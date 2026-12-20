@@ -301,27 +301,41 @@ X_STATUS Emulator::Setup(
 
   XELOGI("{}: Initializing HID...", __func__);
   // Initialize the HID.
-  input_system_ = std::make_unique<xe::hid::InputSystem>(display_window_);
-  if (!input_system_) {
-    XELOGE("{}: Cannot initalize input_system!", __func__);
-    return X_STATUS_NOT_IMPLEMENTED;
-  }
-  if (input_driver_factory) {
-    auto input_drivers = input_driver_factory(display_window_);
-    for (size_t i = 0; i < input_drivers.size(); ++i) {
-      input_system_->AddDriver(std::move(input_drivers[i]));
+  auto input_system = std::make_unique<xe::hid::InputSystem>(display_window_);
+  result = X_STATUS_UNSUCCESSFUL;
+  const auto initialize_input = [&]() {
+    if (display_window_ &&
+        (display_window_->app_context().HasQuitFromUIThread() ||
+         display_window_->phase() != ui::Window::Phase::kOpen)) {
+      return;
     }
+    if (input_driver_factory) {
+      auto input_drivers = input_driver_factory(display_window_);
+      for (auto& driver : input_drivers) {
+        input_system->AddDriver(std::move(driver));
+      }
+    }
+    result = input_system->Setup();
+    if (XFAILED(result)) {
+      input_system.reset();
+      return;
+    }
+    input_system_ = std::move(input_system);
+    if (imgui_drawer_) {
+      imgui_drawer_->LoadInputSystem(input_system_.get());
+    }
+  };
+  // Window listeners and native input registration belong to the UI thread.
+  if (display_window_) {
+    if (!display_window_->app_context().CallInUIThreadSynchronous(
+            initialize_input)) {
+      return X_STATUS_UNSUCCESSFUL;
+    }
+  } else {
+    initialize_input();
   }
-
-  result = input_system_->Setup();
-  if (result) {
+  if (XFAILED(result)) {
     return result;
-  }
-
-  // Add inputSystem to UI. Headless users such as the trace dumpers don't
-  // provide an ImGui drawer.
-  if (imgui_drawer_) {
-    imgui_drawer_->LoadInputSystem(input_system_.get());
   }
 
   XELOGI("{}: Initializing VFS...", __func__);
