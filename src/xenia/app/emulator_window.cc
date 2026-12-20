@@ -2488,6 +2488,9 @@ void EmulatorWindow::CycleReadbackResolve() {
 }
 
 void EmulatorWindow::DisplayHotKeysConfig() {
+  if (emulator_->kernel_state()->xam_state()->IsUIActive()) {
+    return;
+  }
   using localization::StringId;
   const auto tr = [](StringId id) { return localization::Get(id); };
 
@@ -2543,7 +2546,6 @@ void EmulatorWindow::DisplayHotKeysConfig() {
                   tr(cvars::controller_hotkeys ? StringId::kHotkeysEnabled
                                                : StringId::kHotkeysDisabled));
 
-  ClearDialogs(true);
   xe::ui::ImGuiDialog::ShowMessageBox(imgui_drawer_.get(),
                                       tr(StringId::kHotkeysTitle), msg);
 }
