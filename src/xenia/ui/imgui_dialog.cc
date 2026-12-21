@@ -9,7 +9,10 @@
 
 #include "xenia/ui/imgui_dialog.h"
 
+#include <algorithm>
+
 #include "third_party/imgui/imgui.h"
+#include "third_party/imgui/imgui_internal.h"
 #include "xenia/base/assert.h"
 #include "xenia/ui/imgui_drawer.h"
 
@@ -25,15 +28,30 @@ ImGuiDialog::ImGuiDialog(ImGuiDrawer* imgui_drawer)
 }
 
 ImGuiDialog::~ImGuiDialog() {
+  if (!popup_ids_.empty()) {
+    GetIO();
+    const auto& popups = GImGui->OpenPopupStack;
+    for (int index = 0; index < popups.Size; ++index) {
+      if (std::find(popup_ids_.begin(), popup_ids_.end(),
+                    popups[index].PopupId) != popup_ids_.end()) {
+        // Closing this popup also removes its descendants, preserving popups
+        // beneath it that belong to another host dialog.
+        ImGui::ClosePopupToLevel(index, false);
+        break;
+      }
+    }
+  }
   imgui_drawer_->RemoveDialog(this);
   for (auto fence : waiting_fences_) {
     fence->Signal();
   }
 }
 
-void ImGuiDialog::Then(xe::threading::Fence* fence) {
-  waiting_fences_.push_back(fence);
+void ImGuiDialog::Then(std::shared_ptr<xe::threading::Fence> fence) {
+  waiting_fences_.push_back(std::move(fence));
 }
+
+void ImGuiDialog::Cancel() { delete this; }
 
 void ImGuiDialog::Close() { has_close_pending_ = true; }
 
@@ -42,7 +60,21 @@ ImGuiIO& ImGuiDialog::GetIO() { return imgui_drawer()->GetIO(); }
 void ImGuiDialog::Draw() {
   // Draw UI.
   if (!has_close_pending_) {
-    OnDraw(GetIO());
+    auto& io = GetIO();
+    const int popup_depth = GImGui->BeginPopupStack.Size;
+    const ImGuiID previous_popup =
+        popup_depth < GImGui->OpenPopupStack.Size
+            ? GImGui->OpenPopupStack[popup_depth].PopupId
+            : 0;
+    OnDraw(io);
+    if (popup_depth < GImGui->OpenPopupStack.Size) {
+      const ImGuiID opened = GImGui->OpenPopupStack[popup_depth].PopupId;
+      if (opened != previous_popup &&
+          std::find(popup_ids_.begin(), popup_ids_.end(), opened) ==
+              popup_ids_.end()) {
+        popup_ids_.push_back(opened);
+      }
+    }
   }
 
   // Check to see if the UI closed itself and needs to be deleted.

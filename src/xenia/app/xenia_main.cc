@@ -831,20 +831,9 @@ void EmulatorApp::EmulatorThread() {
   // Now, we're going to use this thread to drive events related to emulation.
   while (!emulator_thread_quit_requested_.load(std::memory_order_relaxed)) {
     xe::threading::Wait(emulator_thread_event_.get(), false);
-    emulator_->WaitUntilExit();
-
-    switch (emulator_->ConsumeTitleExitRequest()) {
-      case Emulator::TitleExitRequest::kLaunchNext:
-        app_context().CallInUIThread(
-            [this]() { emulator_window_->LaunchNextTitle(); });
-        break;
-      case Emulator::TitleExitRequest::kDashboard:
-        app_context().CallInUIThread(
-            [this]() { emulator_window_->ExitToDashboard(); });
-        break;
-      case Emulator::TitleExitRequest::kNone:
-        break;
-    }
+    const auto exit = emulator_->WaitUntilExit();
+    app_context().CallInUIThread(
+        [this, exit]() { emulator_window_->HandleTitleExit(exit); });
   }
 }
 

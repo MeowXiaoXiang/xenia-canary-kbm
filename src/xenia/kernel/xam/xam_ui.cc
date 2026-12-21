@@ -9,6 +9,7 @@
 
 #include "xenia/kernel/xam/xam_ui.h"
 
+#include <atomic>
 #include <cctype>
 #include <cfloat>
 
@@ -46,243 +47,218 @@ constexpr std::chrono::milliseconds kUIDelayMillis(200);
 namespace xe {
 namespace kernel {
 namespace xam {
-// Dialogs are drawn as soon as they're constructed, so they're created on the
-// UI thread together with their close callback.
-template <typename T>
-bool xeXamShowDialog(const std::function<T*()>& create_dialog,
-                     std::function<void(T*)> close_callback,
-                     xe::threading::Fence* closed_fence = nullptr) {
-  xe::ui::WindowedAppContext& app_context =
-      kernel_state()->emulator()->display_window()->app_context();
-
-  return app_context.CallInUIThreadSynchronous([&]() {
-    T* dialog = create_dialog();
-    dialog->set_close_callback(
-        [dialog, close_callback]() { close_callback(dialog); });
-
-    kernel_state()->xam_state()->SetUIActive(true);
-
-    if (closed_fence) {
-      dialog->Then(closed_fence);
-    }
-  });
+// A guest thread can be terminated while the UI request is queued. Both
+// the queued function and its wakeup state must outlive that guest stack.
+static bool CallTitleUi(KernelState* state,
+                        const std::shared_ptr<TitleSession>& session,
+                        std::function<void()> function) {
+  auto* window = state->emulator()->display_window();
+  if (!window) {
+    return false;
+  }
+  auto done = session->MakeFence();
+  auto ran = std::make_shared<std::atomic<bool>>(false);
+  if (!window->app_context().CallInUIThread(
+          [session, function = std::move(function), done, ran]() {
+            session->Run([&]() {
+              function();
+              *ran = true;
+            });
+            done->Signal();
+          })) {
+    return false;
+  }
+  done->Wait();
+  return *ran;
 }
 
-// TODO(gibbed): This is all one giant WIP that seems to work better than the
-// previous immediate synchronous completion of dialogs.
-//
-// The deferred execution of dialog handling is done in such a way that there is
-// a pre-, peri- (completion), and post- callback steps.
-//
-// pre();
-// result = completion();
-// CompleteOverlapped(result);
-// post();
-//
-// There are games that are batshit insane enough to wait for the X_OVERLAPPED
-// to be completed (ie not X_ERROR_PENDING) before creating a listener to
-// receive a notification, which is why we have distinct pre- and post- steps.
-//
-// We deliberately delay the XN_SYS_UI = false notification to give games time
-// to create a listener (if they're insane enough do this).
+// Dialog construction and guest-facing completion both belong to the title
+// that requested them. Waiting and the compatibility delay hold no input locks.
 template <typename T>
-X_RESULT xeXamDispatchDialog(std::function<T*()> create_dialog,
-                             std::function<X_RESULT(T*)> close_callback,
-                             uint32_t overlapped) {
-  struct Completion {
-    xe::threading::Fence closed;
-    X_RESULT result = X_ERROR_FUNCTION_FAILED;
+bool xeXamShowDialog(const std::shared_ptr<TitleSession>& session,
+                     const std::function<T*()>& create_dialog,
+                     std::function<void(T*)> close_callback,
+                     std::shared_ptr<xe::threading::Fence> closed = {}) {
+  auto* state = kernel_state();
+  return CallTitleUi(
+      state, session,
+      [state, session, create_dialog, close_callback, closed]() {
+        T* dialog = create_dialog();
+        dialog->SetOwner(session);
+        dialog->set_close_callback([session, dialog, close_callback]() {
+          session->Run([&]() { close_callback(dialog); });
+        });
+        state->xam_state()->SetUIActive(true);
+        if (closed) {
+          dialog->Then(closed);
+        }
+      });
+}
+
+static void NotifyUiClosed(KernelState* state,
+                           const std::shared_ptr<TitleSession>& session,
+                           bool wait = false) {
+  // Some titles create the notification listener only after overlapped
+  // completion. Preserve the delay, but discard notifications for old titles.
+  auto notify = [state, session]() {
+    xe::threading::Sleep(kUIDelayMillis);
+    session->Run(
+        [&]() { state->BroadcastNotification(kXNotificationSystemUI, false); });
   };
+  if (wait) {
+    notify();
+  } else {
+    std::thread(std::move(notify)).detach();
+  }
+}
 
-  auto completion = std::make_shared<Completion>();
-
-  const bool shown = xeXamShowDialog<T>(
-      create_dialog,
-      [completion, close_callback](T* dialog) {
-        completion->result = close_callback(dialog);
-      },
-      &completion->closed);
-
-  if (!shown) {
-    kernel_state()->xam_state()->SetUIActive(false);
+static X_RESULT DispatchUiCompletion(
+    const std::shared_ptr<TitleSession>& session,
+    std::function<X_RESULT(uint32_t&, uint32_t&)> run, uint32_t overlapped,
+    bool wait_for_notification = false) {
+  auto* state = kernel_state();
+  if (!session->Run([&]() {
+        state->BroadcastNotification(kXNotificationSystemUI, true);
+      })) {
     return X_ERROR_FUNCTION_FAILED;
   }
-
-  auto pre = []() {
-    kernel_state()->BroadcastNotification(kXNotificationSystemUI, true);
-  };
-  auto run = [completion]() -> X_RESULT {
-    completion->closed.Wait();
-    kernel_state()->xam_state()->SetUIActive(false);
-    return completion->result;
-  };
-  auto post = []() {
-    std::jthread t([] {
-      xe::threading::Sleep(kUIDelayMillis);
-      kernel_state()->BroadcastNotification(kXNotificationSystemUI, false);
-    });
-    t.detach();
+  auto post = [state, session, wait_for_notification]() {
+    NotifyUiClosed(state, session, wait_for_notification);
   };
   if (!overlapped) {
-    pre();
-    auto result = run();
+    uint32_t error = X_ERROR_FUNCTION_FAILED, length = 0;
+    const auto result = run(error, length);
     post();
     return result;
-  } else {
-    kernel_state()->CompleteOverlappedDeferred(run, overlapped, pre, post);
-    return X_ERROR_IO_PENDING;
   }
+  state->CompleteOverlappedForTitle(session, std::move(run), overlapped, post);
+  return X_ERROR_IO_PENDING;
 }
 
 template <typename T>
 X_RESULT xeXamDispatchDialogEx(
     std::function<T*()> create_dialog,
     std::function<X_RESULT(T*, uint32_t&, uint32_t&)> close_callback,
-    uint32_t overlapped) {
+    uint32_t overlapped, bool wait_for_notification = true) {
+  auto* state = kernel_state();
+  const auto session = state->GetTitleSession();
   struct Completion {
-    xe::threading::Fence closed;
+    std::shared_ptr<xe::threading::Fence> closed;
     X_RESULT result = X_ERROR_FUNCTION_FAILED;
-    uint32_t extended_error = X_ERROR_FUNCTION_FAILED;
+    uint32_t error = X_ERROR_FUNCTION_FAILED;
     uint32_t length = 0;
   };
-
   auto completion = std::make_shared<Completion>();
-
-  const bool shown = xeXamShowDialog<T>(
-      create_dialog,
-      [completion, close_callback](T* dialog) {
-        completion->result = close_callback(dialog, completion->extended_error,
-                                            completion->length);
-      },
-      &completion->closed);
-
-  if (!shown) {
-    kernel_state()->xam_state()->SetUIActive(false);
+  completion->closed = session->MakeFence();
+  if (!xeXamShowDialog<T>(
+          session, create_dialog,
+          [completion, close_callback](T* dialog) {
+            completion->result =
+                close_callback(dialog, completion->error, completion->length);
+          },
+          completion->closed)) {
     return X_ERROR_FUNCTION_FAILED;
   }
-
-  auto pre = []() {
-    kernel_state()->BroadcastNotification(kXNotificationSystemUI, true);
-  };
-  auto run = [completion](uint32_t& extended_error,
-                          uint32_t& length) -> X_RESULT {
-    completion->closed.Wait();
-    kernel_state()->xam_state()->SetUIActive(false);
-    extended_error = completion->extended_error;
-    length = completion->length;
-    return completion->result;
-  };
-  auto post = []() {
-    xe::threading::Sleep(kUIDelayMillis);
-    kernel_state()->BroadcastNotification(kXNotificationSystemUI, false);
-  };
-  if (!overlapped) {
-    pre();
-    uint32_t extended_error, length;
-    auto result = run(extended_error, length);
-    post();
-    // TODO(gibbed): do something with extended_error/length?
+  auto run = [state, session, completion](uint32_t& error,
+                                          uint32_t& length) -> X_RESULT {
+    completion->closed->Wait();
+    X_RESULT result = X_ERROR_FUNCTION_FAILED;
+    session->Run([&]() {
+      state->xam_state()->SetUIActive(false);
+      error = completion->error;
+      length = completion->length;
+      result = completion->result;
+    });
     return result;
-  } else {
-    kernel_state()->CompleteOverlappedDeferredEx(run, overlapped, pre, post);
-    return X_ERROR_IO_PENDING;
-  }
+  };
+  return DispatchUiCompletion(session, run, overlapped, wait_for_notification);
 }
 
-X_RESULT xeXamDispatchHeadless(std::function<X_RESULT()> run_callback,
-                               uint32_t overlapped) {
-  auto pre = []() {
-    kernel_state()->BroadcastNotification(kXNotificationSystemUI, true);
-    xe::threading::Sleep(std::chrono::milliseconds(25));
-  };
-  auto post = []() {
-    std::jthread t([]() {
-      xe::threading::Sleep(kUIDelayMillis);
-      kernel_state()->BroadcastNotification(kXNotificationSystemUI, false);
-    });
-
-    t.detach();
-  };
-  if (!overlapped) {
-    pre();
-    auto result = run_callback();
-    post();
-    return result;
-  } else {
-    kernel_state()->CompleteOverlappedDeferred(run_callback, overlapped, pre,
-                                               post);
-    return X_ERROR_IO_PENDING;
-  }
+template <typename T>
+X_RESULT xeXamDispatchDialog(std::function<T*()> create_dialog,
+                             std::function<X_RESULT(T*)> close_callback,
+                             uint32_t overlapped) {
+  return xeXamDispatchDialogEx<T>(
+      std::move(create_dialog),
+      [close_callback](T* dialog, uint32_t& error, uint32_t& length) {
+        const auto result = close_callback(dialog);
+        error = result;
+        length = 0;
+        return result;
+      },
+      overlapped, false);
 }
 
 X_RESULT xeXamDispatchHeadlessEx(
     std::function<X_RESULT(uint32_t&, uint32_t&)> run_callback,
     uint32_t overlapped) {
-  auto pre = []() {
-    kernel_state()->BroadcastNotification(kXNotificationSystemUI, true);
-  };
-  auto post = []() {
-    xe::threading::Sleep(kUIDelayMillis);
-    kernel_state()->BroadcastNotification(kXNotificationSystemUI, false);
-  };
-  if (!overlapped) {
-    pre();
-    uint32_t extended_error, length;
-    auto result = run_callback(extended_error, length);
-    post();
-    // TODO(gibbed): do something with extended_error/length?
+  const auto session = kernel_state()->GetTitleSession();
+  auto run = [session, run_callback](uint32_t& error,
+                                     uint32_t& length) -> X_RESULT {
+    X_RESULT result = X_ERROR_FUNCTION_FAILED;
+    session->Run([&]() { result = run_callback(error, length); });
     return result;
-  } else {
-    kernel_state()->CompleteOverlappedDeferredEx(run_callback, overlapped, pre,
-                                                 post);
-    return X_ERROR_IO_PENDING;
-  }
+  };
+  return DispatchUiCompletion(session, run, overlapped, true);
+}
+
+X_RESULT xeXamDispatchHeadless(std::function<X_RESULT()> run_callback,
+                               uint32_t overlapped) {
+  const auto session = kernel_state()->GetTitleSession();
+  auto run = [session, run_callback](uint32_t& error, uint32_t& length) {
+    xe::threading::Sleep(std::chrono::milliseconds(25));
+    X_RESULT result = X_ERROR_FUNCTION_FAILED;
+    session->Run([&]() {
+      result = run_callback();
+      error = result;
+      length = 0;
+    });
+    return result;
+  };
+  return DispatchUiCompletion(session, run, overlapped);
 }
 
 template <typename T>
 X_RESULT xeXamDispatchDialogAsync(std::function<T*()> create_dialog,
                                   std::function<void(T*)> close_callback) {
-  kernel_state()->BroadcastNotification(kXNotificationSystemUI, true);
-
-  auto on_close = [close_callback](T* dialog) {
+  auto* state = kernel_state();
+  const auto session = state->GetTitleSession();
+  session->Run(
+      [&]() { state->BroadcastNotification(kXNotificationSystemUI, true); });
+  auto on_close = [state, session, close_callback](T* dialog) {
     close_callback(dialog);
-
-    kernel_state()->xam_state()->SetUIActive(false);
-
-    std::thread thread([]() {
-      xe::threading::Sleep(kUIDelayMillis);
-      kernel_state()->BroadcastNotification(kXNotificationSystemUI, false);
-    });
-    thread.detach();
+    state->xam_state()->SetUIActive(false);
+    NotifyUiClosed(state, session);
   };
-
-  if (!xeXamShowDialog<T>(create_dialog, on_close)) {
-    kernel_state()->xam_state()->SetUIActive(false);
-    kernel_state()->BroadcastNotification(kXNotificationSystemUI, false);
+  if (!xeXamShowDialog<T>(session, create_dialog, on_close)) {
+    session->Run([&]() {
+      state->xam_state()->SetUIActive(false);
+      state->BroadcastNotification(kXNotificationSystemUI, false);
+    });
     return X_ERROR_FUNCTION_FAILED;
   }
-
   return X_ERROR_SUCCESS;
 }
 
 X_RESULT xeXamDispatchHeadlessAsync(std::function<void()> run_callback) {
-  kernel_state()->BroadcastNotification(kXNotificationSystemUI, true);
-
-  auto display_window = kernel_state()->emulator()->display_window();
-  display_window->app_context().CallInUIThread([run_callback]() {
-    run_callback();
-
-    kernel_state()->xam_state()->SetUIActive(false);
-
-    auto run = []() -> void {
-      xe::threading::Sleep(kUIDelayMillis);
-      kernel_state()->BroadcastNotification(kXNotificationSystemUI, false);
-    };
-
-    std::thread thread(run);
-    thread.detach();
-  });
-
+  auto* state = kernel_state();
+  const auto session = state->GetTitleSession();
+  session->Run(
+      [&]() { state->BroadcastNotification(kXNotificationSystemUI, true); });
+  auto run = [state, session, run_callback]() {
+    session->Run([&]() {
+      run_callback();
+      state->xam_state()->SetUIActive(false);
+    });
+    NotifyUiClosed(state, session);
+  };
+  if (auto* window = state->emulator()->display_window()) {
+    if (!window->app_context().CallInUIThread(std::move(run))) {
+      return X_ERROR_FUNCTION_FAILED;
+    }
+  } else {
+    run();
+  }
   return X_ERROR_SUCCESS;
 }
 
@@ -1251,16 +1227,18 @@ dword_result_t XamShowNuiTroubleshooterUI_entry(dword_t user_index,
   xe::ui::Window* display_window = emulator->display_window();
   xe::ui::ImGuiDrawer* imgui_drawer = emulator->imgui_drawer();
   if (display_window && imgui_drawer) {
-    xe::threading::Fence fence;
-    if (display_window->app_context().CallInUIThreadSynchronous([&]() {
-          xe::ui::ImGuiDialog::ShowMessageBox(
+    const auto session = kernel_state()->GetTitleSession();
+    const auto fence = session->MakeFence();
+    if (CallTitleUi(kernel_state(), session, [imgui_drawer, session, fence]() {
+          auto* dialog = xe::ui::ImGuiDialog::ShowMessageBox(
               imgui_drawer, "NUI Troubleshooter",
-              "The game has indicated there is a problem with NUI (Kinect).")
-              ->Then(&fence);
+              "The game has indicated there is a problem with NUI (Kinect).");
+          dialog->SetOwner(session);
+          dialog->Then(fence);
+          kernel_state()->xam_state()->SetUIActive(true);
         })) {
-      kernel_state()->xam_state()->SetUIActive(true);
-      fence.Wait();
-      kernel_state()->xam_state()->SetUIActive(false);
+      fence->Wait();
+      session->Run([&]() { kernel_state()->xam_state()->SetUIActive(false); });
     }
   }
 

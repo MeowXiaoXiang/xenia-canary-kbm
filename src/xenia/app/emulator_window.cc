@@ -1522,6 +1522,24 @@ void EmulatorWindow::EndKbmTitleTransition(bool launched) {
 }
 #endif
 
+void EmulatorWindow::HandleTitleExit(const Emulator::TitleExit& exit) {
+  if (exit.session != emulator_->kernel_state()->GetTitleSession() ||
+      !exit.session->active()) {
+    return;
+  }
+  switch (exit.request) {
+    case Emulator::TitleExitRequest::kLaunchNext:
+      LaunchNextTitle();
+      break;
+    case Emulator::TitleExitRequest::kDashboard:
+      ExitToDashboard();
+      break;
+    case Emulator::TitleExitRequest::kNone:
+      FileClose();
+      break;
+  }
+}
+
 void EmulatorWindow::ExitToDashboard() {
   FileClose();
 
@@ -2353,10 +2371,13 @@ EmulatorWindow::ControllerHotKey EmulatorWindow::ProcessControllerHotkey(
         if (emulator_->is_title_open() || recently_launched_titles_.empty()) {
           return;
         }
+        if (emulator_->kernel_state()->xam_state()->IsUIActive()) {
+          return;
+        }
         selected_title_index = std::clamp(
             selected_title_index + step, 0,
             static_cast<int32_t>(recently_launched_titles_.size() - 1));
-        ClearDialogs(true);
+        imgui_drawer_->CancelDialogs(recent_title_dialog_owner_);
 
         const auto& entry = recently_launched_titles_[selected_title_index];
         const std::string title_name =
@@ -2370,7 +2391,8 @@ EmulatorWindow::ControllerHotKey EmulatorWindow::ProcessControllerHotkey(
         xe::ui::ImGuiDialog::ShowMessageBox(
             imgui_drawer_.get(),
             localization::Get(localization::StringId::kHotkeysTitleSelection),
-            title);
+            title)
+            ->SetOwner(recent_title_dialog_owner_);
       });
     } break;
     case ButtonFunctions::ToggleLogging: {
@@ -2613,13 +2635,16 @@ xe::X_STATUS EmulatorWindow::RunTitle(
     return X_STATUS_UNSUCCESSFUL;
   }
 
+  ClearDialogs(true);
   auto result = emulator_->LaunchPath(abs_path);
 
   disable_hotkeys_ = false;
-  ClearDialogs(true);
 
   if (result) {
     XELOGE("Failed to launch target: {:08X}", result);
+    emulator_->TerminateTitle();
+    ClearLoaderData();
+    UpdateTitle();
 
     xe::ui::ImGuiDialog::ShowMessageBox(
         imgui_drawer_.get(), "Title Launch Failed!",

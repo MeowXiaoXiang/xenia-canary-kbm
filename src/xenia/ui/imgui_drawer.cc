@@ -897,7 +897,18 @@ void ImGuiDrawer::ClearDialogs(ImGuiDialog* keep_dialog) {
     if (dialogs_[dialog_loop] == keep_dialog) {
       ++dialog_loop;
     } else {
-      RemoveDialog(dialogs_[dialog_loop]);
+      dialogs_[dialog_loop]->Cancel();
+    }
+  }
+}
+
+void ImGuiDrawer::CancelDialogs(const std::shared_ptr<void>& owner) {
+  size_t index = 0;
+  while (index < dialogs_.size()) {
+    if (dialogs_[index]->owner() == owner) {
+      dialogs_[index]->Cancel();
+    } else {
+      ++index;
     }
   }
 }

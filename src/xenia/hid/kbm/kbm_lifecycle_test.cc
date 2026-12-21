@@ -11,12 +11,14 @@
 
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <thread>
 #include <utility>
 
 #include "third_party/catch/single_include/catch2/catch.hpp"
 #include "xenia/config.h"
 #include "xenia/hid/input_system.h"
+#include "xenia/kernel/title_session.h"
 #include "xenia/kernel/xam/ui_input_filter.h"
 #include "xenia/ui/imgui_dialog.h"
 #include "xenia/ui/imgui_drawer.h"
@@ -115,8 +117,24 @@ class DriverFixture {
 
 class TestDialog final : public ui::ImGuiDialog {
  public:
-  explicit TestDialog(ui::ImGuiDrawer& drawer) : ImGuiDialog(&drawer) {}
+  explicit TestDialog(ui::ImGuiDrawer& drawer, int* destroyed = nullptr,
+                      int* completed = nullptr)
+      : ImGuiDialog(&drawer), destroyed_(destroyed), completed_(completed) {}
+  ~TestDialog() override {
+    if (destroyed_) {
+      ++*destroyed_;
+    }
+  }
   void OnDraw(ImGuiIO&) override {}
+  void OnClose() override {
+    if (completed_) {
+      ++*completed_;
+    }
+  }
+
+ private:
+  int* destroyed_;
+  int* completed_;
 };
 
 class ScopedReportDirectory {
@@ -184,15 +202,15 @@ TEST_CASE("Clearing host dialogs removes every dialog and resumes input",
   input.AddDriver(std::move(driver));
   ui::ImGuiDrawer drawer(&fixture.window, 100);
   drawer.LoadInputSystem(&input);
-  auto first = std::make_unique<TestDialog>(drawer);
-  auto second = std::make_unique<TestDialog>(drawer);
-  auto third = std::make_unique<TestDialog>(drawer);
+  new TestDialog(drawer);
+  auto* second = new TestDialog(drawer);
+  new TestDialog(drawer);
   SECTION("all dialogs") { drawer.ClearDialogs(); }
   SECTION("keep the middle dialog") {
-    drawer.ClearDialogs(second.get());
+    drawer.ClearDialogs(second);
     REQUIRE(drawer.IsAnyDialogOpen());
     REQUIRE(fixture.window.Character());
-    second.reset();
+    delete second;
   }
   REQUIRE_FALSE(drawer.IsAnyDialogOpen());
   REQUIRE_FALSE(fixture.window.Character());
@@ -200,6 +218,118 @@ TEST_CASE("Clearing host dialogs removes every dialog and resumes input",
   X_INPUT_STATE state{};
   REQUIRE(kbm->GetState(0, &state) == X_ERROR_SUCCESS);
   REQUIRE(state.gamepad.buttons & X_INPUT_GAMEPAD_A);
+}
+
+TEST_CASE("Cancelling title dialogs releases waiters and preserves host UI",
+          "[lifecycle][dialog][title]") {
+  DriverFixture fixture;
+  ui::ImGuiDrawer drawer(&fixture.window, 100);
+  const auto session = std::make_shared<kernel::TitleSession>();
+  const auto host_owner = std::make_shared<int>(0);
+  auto* host = new TestDialog(drawer);
+  host->SetOwner(host_owner);
+  auto closed = session->MakeFence();
+  int destroyed = 0, completed = 0;
+  auto* guest = new TestDialog(drawer, &destroyed, &completed);
+  guest->SetOwner(session);
+  guest->Then(closed);
+  auto waiter = std::async(std::launch::async, [closed]() { closed->Wait(); });
+  drawer.CancelDialogs(session);
+  const auto status = waiter.wait_for(std::chrono::seconds(2));
+  session->Cancel();
+  REQUIRE(status == std::future_status::ready);
+  REQUIRE(destroyed == 1);
+  REQUIRE(completed == 0);
+  REQUIRE(drawer.IsAnyDialogOpen());
+  drawer.ClearDialogs();
+  REQUIRE_FALSE(drawer.IsAnyDialogOpen());
+}
+
+TEST_CASE("Cancelled modal popups do not block the next host dialog",
+          "[lifecycle][dialog][title]") {
+  DriverFixture fixture;
+  ui::ImGuiDrawer drawer(&fixture.window, 100);
+  auto& io = drawer.GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(640, 480);
+  io.DeltaTime = 1.0f / 60.0f;
+  const auto session = std::make_shared<kernel::TitleSession>();
+  auto* guest = ui::ImGuiDialog::ShowMessageBox(&drawer, "Guest", "Old title");
+  guest->SetOwner(session);
+  ImGui::NewFrame();
+  guest->Draw();
+  ImGui::EndFrame();
+  REQUIRE(ImGui::IsPopupOpen(
+      nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel));
+  session->Cancel();
+  drawer.CancelDialogs(session);
+  REQUIRE_FALSE(ImGui::IsPopupOpen(
+      nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel));
+  auto* host = ui::ImGuiDialog::ShowMessageBox(&drawer, "Host", "Ready");
+  ImGui::NewFrame();
+  host->Draw();
+  ImGui::EndFrame();
+  REQUIRE(drawer.IsAnyDialogOpen());
+  REQUIRE(ImGui::IsPopupOpen(
+      nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel));
+  drawer.ClearDialogs();
+}
+
+TEST_CASE("Cancelled title work cannot publish into a new execution",
+          "[lifecycle][title]") {
+  const auto old_session = std::make_shared<kernel::TitleSession>();
+  const auto closed = old_session->MakeFence();
+  std::atomic<bool> worker_waiting = false;
+  uint32_t guest_result = 0;
+  auto worker = std::async(std::launch::async, [&]() {
+    worker_waiting = true;
+    closed->Wait();
+    return old_session->Run([&]() { guest_result = 1; });
+  });
+  while (!worker_waiting) {
+    std::this_thread::yield();
+  }
+  old_session->Cancel();
+  const auto next_session = std::make_shared<kernel::TitleSession>();
+  REQUIRE(worker.wait_for(std::chrono::seconds(2)) ==
+          std::future_status::ready);
+  REQUIRE_FALSE(worker.get());
+  REQUIRE(guest_result == 0);
+  REQUIRE_FALSE(old_session->Run([&]() { guest_result = 2; }));
+  REQUIRE(next_session->Run([&]() { guest_result = 3; }));
+  REQUIRE(guest_result == 3);
+  REQUIRE(threading::Wait(old_session->cancelled_event(), false,
+                          std::chrono::milliseconds(0)) ==
+          threading::WaitResult::kSuccess);
+  auto late_fence = old_session->MakeFence();
+  late_fence->Wait();
+}
+
+TEST_CASE("Title cancellation serializes with guest completion",
+          "[lifecycle][title]") {
+  const auto session = std::make_shared<kernel::TitleSession>();
+  std::promise<void> entered, finish;
+  auto allowed_to_finish = finish.get_future();
+  uint32_t guest_result = 0;
+  auto work = std::async(std::launch::async, [&]() {
+    return session->Run([&]() {
+      entered.set_value();
+      // Model an in-flight guest write while the teardown guard is held.
+      allowed_to_finish.wait();
+      guest_result = 42;
+    });
+  });
+  entered.get_future().wait();
+  auto cancel = std::async(std::launch::async, [&]() { session->Cancel(); });
+  const auto before_release = cancel.wait_for(std::chrono::milliseconds(10));
+  finish.set_value();
+  work.wait();
+  cancel.wait();
+  REQUIRE(before_release == std::future_status::timeout);
+  REQUIRE(work.get());
+  REQUIRE(guest_result == 42);
+  REQUIRE_FALSE(session->Run([&]() { guest_result = 43; }));
+  REQUIRE(guest_result == 42);
 }
 
 TEST_CASE("Title changes clear held input and polling history",

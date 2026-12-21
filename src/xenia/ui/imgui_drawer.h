@@ -79,7 +79,9 @@ class ImGuiDrawer : public WindowInputListener, public UIDrawer {
 
   void Draw(UIDrawContext& ui_draw_context) override;
 
+  // Callers must release their externally-owned dialogs before this call.
   void ClearDialogs(ImGuiDialog* keep_dialog = nullptr);
+  void CancelDialogs(const std::shared_ptr<void>& owner);
   void EnableNotifications(bool enable) { are_notifications_enabled_ = enable; }
 
   std::unique_ptr<ImmediateTexture> LoadImGuiIcon(

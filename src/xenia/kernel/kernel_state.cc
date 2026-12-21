@@ -101,6 +101,7 @@ KernelState::KernelState(Memory* memory, cpu::Processor* processor,
 }
 
 KernelState::~KernelState() {
+  title_session_->Cancel();
   SetExecutableModule(nullptr);
 
   if (dispatch_thread_running_) {
@@ -594,7 +595,9 @@ void KernelState::SetExecutableModule(object_ref<UserModule> module) {
           while (dispatch_thread_running_) {
             global_lock.lock();
             if (dispatch_queue_.empty()) {
-              dispatch_cond_.wait(global_lock);
+              dispatch_cond_.wait(global_lock, [this] {
+                return !dispatch_thread_running_ || !dispatch_queue_.empty();
+              });
               if (!dispatch_thread_running_) {
                 global_lock.unlock();
                 break;
@@ -929,6 +932,12 @@ void KernelState::InitXmpVolumePatch() {
   xmp_volume_patch_ = XmpVolumePatch::CreateForTitle(title_id(), this);
 }
 
+void KernelState::BeginTitleSession() {
+  auto lock = global_critical_region_.Acquire();
+  title_session_->Cancel();
+  title_session_ = std::make_shared<TitleSession>();
+}
+
 void KernelState::TerminateTitle() {
   XELOGD("KernelState::TerminateTitle");
 
@@ -962,6 +971,17 @@ void KernelState::TerminateTitle() {
     return;
   }
 
+  const auto session = GetTitleSession();
+  session->Cancel();
+  if (auto* drawer = emulator_->imgui_drawer()) {
+    auto* window = emulator_->display_window();
+    if (window) {
+      window->app_context().CallInUIThreadSynchronous(
+          [drawer, session]() { drawer->CancelDialogs(session); });
+    }
+  }
+
+  xam_state_->SetUIActive(false);
   WaitForTerminatingThread();
 
   xmp_volume_patch_.reset();
@@ -1514,6 +1534,39 @@ void KernelState::CompleteOverlappedDeferredEx(
   dispatch_cond_.notify_all();
 }
 
+void KernelState::CompleteOverlappedForTitle(
+    std::shared_ptr<TitleSession> session,
+    std::function<X_RESULT(uint32_t&, uint32_t&)> completion_callback,
+    uint32_t overlapped_ptr, std::function<void()> post_callback) {
+  session->Run([&] {
+    auto ptr = memory()->TranslateVirtual(overlapped_ptr);
+    XOverlappedSetResult(ptr, X_ERROR_IO_PENDING);
+    XOverlappedSetContext(ptr, XThread::GetCurrentThreadHandle());
+    if (const auto handle = XOverlappedGetEvent(ptr)) {
+      const auto event = object_table()->LookupObject<XObject>(handle);
+      if (event && event->type() == XObject::Type::Event) {
+        event.get<XEvent>()->Reset();
+      }
+    }
+    Dispatch([this, session,
+              completion_callback = std::move(completion_callback),
+              overlapped_ptr, post_callback]() {
+      xe::threading::Sleep(kDeferredOverlappedDelayMillis);
+      if (!session->active()) {
+        return;
+      }
+      uint32_t extended_error = X_ERROR_FUNCTION_FAILED, length = 0;
+      const auto result = completion_callback(extended_error, length);
+      const bool published = session->Run([&] {
+        CompleteOverlappedEx(overlapped_ptr, result, extended_error, length);
+      });
+      if (published && post_callback) {
+        post_callback();
+      }
+    });
+  });
+}
+
 void KernelState::Dispatch(std::function<void()> fn) {
   auto global_lock = global_critical_region_.Acquire();
   dispatch_queue_.push_back(std::move(fn));
@@ -1646,6 +1699,7 @@ uint32_t KernelState::CreateKeTimestampBundle() {
 }
 
 bool KernelState::Restore(ByteStream* stream) {
+  BeginTitleSession();
   // Check the magic value.
   if (stream->Read<uint32_t>() != kKernelSaveSignature) {
     return false;

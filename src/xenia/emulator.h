@@ -349,7 +349,11 @@ class Emulator {
   // Builds and runs the picker itself. UI thread only.
   const std::filesystem::path ShowDiscPicker(std::string window_message);
 
-  void WaitUntilExit();
+  struct TitleExit {
+    std::shared_ptr<kernel::TitleSession> session;
+    TitleExitRequest request = TitleExitRequest::kNone;
+  };
+  TitleExit WaitUntilExit();
 
  public:
   xe::Delegate<uint32_t, const std::string_view> on_launch;
@@ -410,6 +414,7 @@ class Emulator {
   // SIZE_MAX if not currently in the game config load callback loop.
   size_t game_config_load_callback_loop_next_index_ = SIZE_MAX;
 
+  bool title_launch_pending_ = false;
   kernel::object_ref<kernel::XThread> main_thread_;
   kernel::object_ref<kernel::XHostThread> plugin_loader_thread_;
   std::optional<uint32_t> title_id_;  // Currently running title ID

@@ -98,6 +98,7 @@ class EmulatorWindow {
   xe::X_STATUS LaunchNextTitle();
   // Cleans up after a title that exited to the dashboard, leaving Xenia open.
   void ExitToDashboard();
+  void HandleTitleExit(const Emulator::TitleExit& exit);
   void UpdateTitle();
   void SetFullscreen(bool fullscreen);
   void ToggleFullscreen();
@@ -364,6 +365,7 @@ class EmulatorWindow {
 
   std::unique_ptr<XMPConfigDialog> xmp_config_dialog_;
 
+  std::shared_ptr<void> recent_title_dialog_owner_ = std::make_shared<int>(0);
   std::vector<RecentTitleEntry> recently_launched_titles_;
 };
 

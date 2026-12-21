@@ -391,7 +391,7 @@ X_STATUS Emulator::Setup(
 }
 
 X_STATUS Emulator::TerminateTitle() {
-  if (!is_title_open()) {
+  if (!is_title_open() && !title_launch_pending_ && title_mount_path_.empty()) {
     return X_STATUS_UNSUCCESSFUL;
   }
 
@@ -407,7 +407,11 @@ X_STATUS Emulator::TerminateTitle() {
 
   // Destroying the main thread frees its stack and TLS, so it must happen
   // before the title memory is released.
-  main_thread_.reset();
+  {
+    auto lock = global_critical_region::AcquireDirect();
+    main_thread_.reset();
+  }
+  title_launch_pending_ = false;
 
   // Release everything the title allocated, keeping the memory of host threads
   // created while it was running.
@@ -1389,7 +1393,10 @@ bool Emulator::RestoreFromFile(const std::filesystem::path& path) {
       kernel_state_->object_table()->GetObjectsByType<kernel::XThread>();
   for (auto thread : threads) {
     if (thread->main_thread()) {
-      main_thread_ = thread;
+      {
+        auto thread_lock = global_critical_region::AcquireDirect();
+        main_thread_ = thread;
+      }
       break;
     }
   }
@@ -1664,30 +1671,36 @@ bool Emulator::ExceptionCallback(Exception* ex) {
   return false;
 }
 
-void Emulator::WaitUntilExit() {
-  while (true) {
+Emulator::TitleExit Emulator::WaitUntilExit() {
+  TitleExit exit;
+  std::shared_ptr<threading::Thread> thread;
+  {
+    auto lock = global_critical_region::AcquireDirect();
+    exit.session = kernel_state_->GetTitleSession();
     if (main_thread_) {
-      // The title may also request to exit (launch another executable or
-      // return to the dashboard) from any of its threads, it is then
-      // terminated from the host.
-      xe::threading::WaitHandle* wait_handles[] = {main_thread_->thread(),
-                                                   title_exit_event_.get()};
-      xe::threading::WaitAny(wait_handles, xe::countof(wait_handles), false);
+      thread = main_thread_->thread_ref();
     }
-
-    if (title_exit_request_ != TitleExitRequest::kNone) {
-      break;
-    }
-
-    if (restoring_) {
+  }
+  while (thread && exit.session->active()) {
+    threading::WaitHandle* handles[] = {thread.get(), title_exit_event_.get(),
+                                        exit.session->cancelled_event()};
+    threading::WaitAny(handles, xe::countof(handles), false);
+    if (restoring_ && exit.session->active()) {
       restore_fence_.Wait();
     } else {
-      // Not restoring and the thread exited. We're finished.
       break;
     }
   }
 
-  on_exit();
+  {
+    auto lock = global_critical_region::AcquireDirect();
+    if (exit.session == kernel_state_->GetTitleSession() &&
+        exit.session->active()) {
+      exit.request = ConsumeTitleExitRequest();
+      on_exit();
+    }
+  }
+  return exit;
 }
 
 void Emulator::AddGameConfigLoadCallback(GameConfigLoadCallback* callback) {
@@ -1780,6 +1793,10 @@ X_STATUS Emulator::CompleteLaunch(const std::filesystem::path& path,
         });
     return result;
   }
+
+  kernel_state_->BeginTitleSession();
+  title_launch_pending_ = true;
+  ConsumeTitleExitRequest();
 
   // Setup NullDevices for raw HDD partition accesses
   // Cache/STFC code baked into games tries reading/writing to these
@@ -2042,7 +2059,11 @@ X_STATUS Emulator::CompleteLaunch(const std::filesystem::path& path,
   if (!main_thread) {
     return X_STATUS_UNSUCCESSFUL;
   }
-  main_thread_ = main_thread;
+  {
+    auto lock = global_critical_region::AcquireDirect();
+    main_thread_ = main_thread;
+  }
+  title_launch_pending_ = false;
   on_launch(title_id_.value(), title_name_);
 
   // Plugins must be loaded after calling LaunchModule() and

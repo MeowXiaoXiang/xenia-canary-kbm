@@ -30,7 +30,12 @@ class ImGuiDialog {
                                      std::string title, std::string body);
 
   // A fence to signal when the dialog is closed.
-  void Then(xe::threading::Fence* fence);
+  void Then(std::shared_ptr<xe::threading::Fence> fence);
+
+  void SetOwner(std::shared_ptr<void> owner) { owner_ = std::move(owner); }
+  const std::shared_ptr<void>& owner() const { return owner_; }
+  // Abort without running callbacks that may reference a terminated title.
+  void Cancel();
 
   void Draw();
 
@@ -55,7 +60,9 @@ class ImGuiDialog {
 
   ImGuiDrawer* imgui_drawer_ = nullptr;
   bool has_close_pending_ = false;
-  std::vector<xe::threading::Fence*> waiting_fences_;
+  std::vector<std::shared_ptr<xe::threading::Fence>> waiting_fences_;
+  std::shared_ptr<void> owner_;
+  std::vector<ImGuiID> popup_ids_;
 };
 
 }  // namespace ui
