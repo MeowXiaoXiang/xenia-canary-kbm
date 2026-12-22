@@ -7,6 +7,12 @@ XE_LOCALIZATION_STRING(kMenuInstallContent, "安裝內容...")
 XE_LOCALIZATION_STRING(kMenuCreate, "建立")
 XE_LOCALIZATION_STRING(kMenuExtract, "解壓縮")
 XE_LOCALIZATION_STRING(kMenuClose, "關閉")
+XE_LOCALIZATION_STRING(kMenuStopGame, "停止遊戲(&S)")
+XE_LOCALIZATION_STRING(kTitleExited, "遊戲已結束")
+XE_LOCALIZATION_STRING(kTitleExitedMessage, "遊戲已返回主機介面。")
+XE_LOCALIZATION_STRING(kNextTitleLaunchFailed, "啟動失敗")
+XE_LOCALIZATION_STRING(kNextTitleLaunchFailedMessage,
+                       "無法啟動遊戲要求的另一個執行檔。")
 XE_LOCALIZATION_STRING(kMenuShowContentDirectory, "顯示內容目錄...")
 XE_LOCALIZATION_STRING(kMenuExit, "結束(&X)")
 XE_LOCALIZATION_STRING(kMenuProfile, "玩家設定檔(&P)")
@@ -65,6 +71,12 @@ XE_LOCALIZATION_STRING(
     kProfileNoProfilesMessage,
     "目前沒有玩家設定檔，遊戲將無法儲存進度。\n\n要建立設定檔嗎？")
 XE_LOCALIZATION_STRING(kProfileCreate, "建立設定檔")
+XE_LOCALIZATION_STRING(kProfileGamertag, "玩家代號")
+XE_LOCALIZATION_STRING(kProfileGamertagHint, "請輸入玩家代號")
+XE_LOCALIZATION_STRING(
+    kProfileGamertagRules,
+    "最多 15 個字元，只能使用英文字母、數字和單一空格，且必須以英文字母開頭。")
+XE_LOCALIZATION_STRING(kProfileCreateCancel, "取消")
 XE_LOCALIZATION_STRING(kProfileCreateMigrate, "建立設定檔並移轉資料")
 XE_LOCALIZATION_STRING(kProfileOpenMenu, "開啟設定檔選單")
 XE_LOCALIZATION_STRING(kProfileNoProfiles, "找不到玩家設定檔！")
@@ -206,6 +218,8 @@ XE_LOCALIZATION_STRING(
     "存會直接取代舊檔，不建立備份，取消則保留原檔。")
 XE_LOCALIZATION_STRING(kKbmUnbound, "未綁定")
 XE_LOCALIZATION_STRING(kKbmBindEscape, "綁定 Esc")
+XE_LOCALIZATION_STRING(kKbmHostShortcutConflict,
+                       "此快捷鍵已保留，請選擇其他按鍵或修飾鍵組合。")
 XE_LOCALIZATION_STRING(kKbmCancelCapture, "取消擷取")
 XE_LOCALIZATION_STRING(kKbmSnapshot,
                        "上次遊戲中的滑鼠輸入（設定視窗開啟時不更新）")

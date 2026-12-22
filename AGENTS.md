@@ -11,7 +11,7 @@ not publish games, title content, or other proprietary Xbox files.
 - Keep `upstream` pointed at `https://github.com/xenia-canary/xenia-canary.git`.
 - Track the upstream `canary_experimental` branch and keep fork-specific work
   in clearly scoped commits on `main`.
-- Never hardcode revision identifiers in source. `xenia-build.py` records the
+- Never hardcode revision identifiers in source. CMake records the
   fork `HEAD` and the merge base with `upstream/canary_experimental` so a build
   shows both the fork commit and the upstream revision actually integrated.
 - After an upstream update: fetch it, integrate the intended revision, verify

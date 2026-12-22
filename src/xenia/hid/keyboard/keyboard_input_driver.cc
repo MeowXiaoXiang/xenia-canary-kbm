@@ -239,15 +239,24 @@ KeyboardInputDriver::KeyboardInputDriver(xe::ui::Window* window,
                   cvars::cvar_name);
 #include "keyboard_binding_table.inc"
 #undef XE_HID_KEYBOARD_BINDING
-
-  window->AddInputListener(&window_input_listener_, window_z_order);
 }
 
-KeyboardInputDriver::~KeyboardInputDriver() {
-  window()->RemoveInputListener(&window_input_listener_);
+KeyboardInputDriver::~KeyboardInputDriver() { DetachInputListener(); }
+
+X_STATUS KeyboardInputDriver::Setup() {
+  if (!input_listener_attached_) {
+    window()->AddInputListener(&window_input_listener_, window_z_order());
+    input_listener_attached_ = true;
+  }
+  return X_STATUS_SUCCESS;
 }
 
-X_STATUS KeyboardInputDriver::Setup() { return X_STATUS_SUCCESS; }
+void KeyboardInputDriver::DetachInputListener() {
+  if (input_listener_attached_) {
+    window()->RemoveInputListener(&window_input_listener_);
+    input_listener_attached_ = false;
+  }
+}
 
 X_RESULT KeyboardInputDriver::GetCapabilities(uint32_t user_index,
                                               uint32_t flags,
@@ -525,7 +534,7 @@ void KeyboardInputDriver::KeyboardWindowInputListener::OnKeyDown(
   if (driver_.extension_) {
     driver_.extension_->OnKey(e, true);
   }
-  if (!e.is_handled()) {
+  if (!e.is_handled() && !e.is_system_key()) {
     driver_.OnKey(e, true);
   }
 }
@@ -535,14 +544,16 @@ void KeyboardInputDriver::KeyboardWindowInputListener::OnKeyUp(
   if (driver_.extension_) {
     driver_.extension_->OnKey(e, false);
   }
-  if (!e.is_handled()) {
+  if (!e.is_handled() && !e.is_system_key()) {
     driver_.OnKey(e, false);
   }
 }
 
 void KeyboardInputDriver::KeyboardWindowInputListener::OnKeyChar(
     ui::KeyEvent& e) {
-  driver_.OnChar(e);
+  if (!e.is_system_key()) {
+    driver_.OnChar(e);
+  }
 }
 
 void KeyboardInputDriver::KeyboardWindowInputListener::OnMouseDown(

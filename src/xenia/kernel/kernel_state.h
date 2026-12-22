@@ -22,6 +22,7 @@
 #include "xenia/kernel/kernel.h"
 #include "xenia/kernel/nui.h"
 #include "xenia/kernel/smc.h"
+#include "xenia/kernel/title_session.h"
 #include "xenia/kernel/util/kernel_fwd.h"
 #include "xenia/kernel/util/native_list.h"
 #include "xenia/kernel/util/object_table.h"
@@ -274,6 +275,14 @@ class KernelState {
   // Terminates a title: Unloads all modules, and kills all guest threads.
   // This DOES NOT RETURN if called from a guest thread!
   void TerminateTitle();
+  std::shared_ptr<TitleSession> GetTitleSession() const {
+    auto lock = global_critical_region::AcquireDirect();
+    return title_session_;
+  }
+  void BeginTitleSession();
+  // Guest addresses inside allocations owned by host threads, which must
+  // survive the release of title memory.
+  std::vector<uint32_t> GetHostThreadGuestAddresses();
 
   void RegisterThread(XThread* thread);
   void UnregisterThread(XThread* thread);
@@ -319,6 +328,13 @@ class KernelState {
       std::function<X_RESULT(uint32_t&, uint32_t&)> completion_callback,
       uint32_t overlapped_ptr, std::function<void()> pre_callback = nullptr,
       std::function<void()> post_callback = nullptr);
+
+  // The callback may wait without holding the session guard. Guest writes
+  // within it, and the final overlapped publication, must use the session.
+  void CompleteOverlappedForTitle(
+      std::shared_ptr<TitleSession> session,
+      std::function<X_RESULT(uint32_t&, uint32_t&)> completion_callback,
+      uint32_t overlapped_ptr, std::function<void()> post_callback = {});
 
   // Runs fn on the dispatch thread, which has a guest context.
   void Dispatch(std::function<void()> fn);
@@ -373,6 +389,16 @@ class KernelState {
   X_RESULT ApplyTitleUpdate(const object_ref<UserModule> title_module,
                             const object_ref<UserModule> patch_module);
 
+  // Waits for a guest thread that terminated the title to fully exit.
+  void WaitForTerminatingThread();
+  // Waits for threads terminated with the title to exit, leaking the ones that
+  // don't (on POSIX they exit at their next safe point).
+  void WaitForTerminatedThreads(
+      const std::vector<object_ref<XThread>>& threads);
+  // Suspends the guest threads and acquires the global lock once none of them
+  // owns or waits for it, so they can be terminated safely.
+  global_unique_lock_type SuspendGuestThreadsAndLock();
+
   Emulator* emulator_;
   Memory* memory_;
   cpu::Processor* processor_;
@@ -395,10 +421,14 @@ class KernelState {
   bool has_notified_live_startup_ = false;
   bool has_notified_xmp_startup_ = false;
 
+  std::shared_ptr<TitleSession> title_session_ =
+      std::make_shared<TitleSession>();
   object_ref<UserModule> executable_module_;
   std::vector<object_ref<KernelModule>> kernel_modules_;
   std::vector<object_ref<UserModule>> user_modules_;
   std::vector<TerminateNotification> terminate_notifications_;
+  // Guest thread that requested title termination, until it has exited.
+  object_ref<XThread> terminating_thread_;
   uint32_t kernel_guest_globals_ = 0;
 
   std::atomic<bool> dispatch_thread_running_;

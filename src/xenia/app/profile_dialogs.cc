@@ -26,6 +26,18 @@
 
 namespace xe {
 namespace app {
+namespace {
+
+kernel::xam::ui::CreateProfileLabels LocalizedCreateProfileLabels() {
+  using localization::Get;
+  using localization::StringId;
+  return {
+      Get(StringId::kProfileCreate),       Get(StringId::kProfileGamertag),
+      Get(StringId::kProfileGamertagHint), Get(StringId::kProfileGamertagRules),
+      Get(StringId::kMenuCreate),          Get(StringId::kProfileCreateCancel)};
+}
+
+}  // namespace
 
 void NoProfileDialog::OnDraw(ImGuiIO& io) {
   using localization::StringId;
@@ -73,12 +85,14 @@ void NoProfileDialog::OnDraw(ImGuiIO& io) {
   if (content_files.empty()) {
     if (ImGui::Button(tr(StringId::kProfileCreate))) {
       new kernel::xam::ui::CreateProfileUI(emulator_window_->imgui_drawer(),
-                                           emulator_window_->emulator());
+                                           emulator_window_->emulator(), false,
+                                           LocalizedCreateProfileLabels());
     }
   } else {
     if (ImGui::Button(tr(StringId::kProfileCreateMigrate))) {
       new kernel::xam::ui::CreateProfileUI(emulator_window_->imgui_drawer(),
-                                           emulator_window_->emulator(), true);
+                                           emulator_window_->emulator(), true,
+                                           LocalizedCreateProfileLabels());
     }
   }
 
@@ -359,7 +373,8 @@ void ProfileConfigDialog::OnDraw(ImGuiIO& io) {
 
   if (ImGui::Button(tr(StringId::kProfileCreate))) {
     new kernel::xam::ui::CreateProfileUI(emulator_window_->imgui_drawer(),
-                                         emulator_window_->emulator());
+                                         emulator_window_->emulator(), false,
+                                         LocalizedCreateProfileLabels());
   }
 
   ImGui::End();

@@ -132,4 +132,35 @@ KbmInputCode ToKbmInputCode(const ui::KeyEvent& event) {
   }
 }
 
+bool IsHostShortcutKey(KbmInputCode input) {
+  const auto f = int(input) - int(KbmInputCode::kF1) + 1;
+  return (f >= 1 && f <= 6) || f == 9 || f == 11 || f == 12 ||
+#ifdef DEBUG
+         f == 7 || f == 8 ||
+#endif
+         input == KbmInputCode::kPause ||
+         input == KbmInputCode::kNumpadMultiply ||
+         input == KbmInputCode::kNumpadAdd ||
+         input == KbmInputCode::kNumpadSubtract;
+}
+
+bool IsHostShortcut(const KbmChord& chord) {
+  if (chord.shift || chord.alt || chord.super) {
+    return false;
+  }
+  if (chord.ctrl) {
+    return chord.input == KbmInputCode(int(KbmInputCode::kKeyA) + 'O' - 'A');
+  }
+  return IsHostShortcutKey(chord.input);
+}
+
+bool IsSystemShortcut(const KbmChord& chord) {
+  return (chord.alt &&
+          (chord.input == KbmInputCode::kTab ||
+           chord.input == KbmInputCode::kEscape ||
+           chord.input == KbmInputCode::kSpace ||
+           chord.input == KbmInputCode(int(KbmInputCode::kF1) + 3))) ||
+         (chord.ctrl && chord.input == KbmInputCode::kEscape);
+}
+
 }  // namespace xe::hid::kbm

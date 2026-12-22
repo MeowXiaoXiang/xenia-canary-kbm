@@ -37,13 +37,15 @@ class Thread {
   void set_can_debugger_suspend(bool value) { can_debugger_suspend_ = value; }
 
   xe::threading::Thread* thread() { return thread_.get(); }
+  // Retain the native wait handle without retaining guest stack/TLS memory.
+  std::shared_ptr<xe::threading::Thread> thread_ref() const { return thread_; }
   const std::string& thread_name() const { return thread_name_; }
 
  protected:
   thread_local static Thread* current_thread_;
 
   ThreadState* thread_state_ = nullptr;
-  std::unique_ptr<xe::threading::Thread> thread_ = nullptr;
+  std::shared_ptr<xe::threading::Thread> thread_ = nullptr;
 
   bool can_debugger_suspend_ = true;
   std::string thread_name_;

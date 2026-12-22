@@ -77,7 +77,7 @@ class KeyEvent : public UIEvent {
                     bool prev_state, bool modifier_shift_pressed,
                     bool modifier_ctrl_pressed, bool modifier_alt_pressed,
                     bool modifier_capital_pressed, uint8_t scan_code = 0,
-                    bool extended = false)
+                    bool extended = false, bool system_key = false)
       : UIEvent(target),
         virtual_key_(virtual_key),
         repeat_count_(repeat_count),
@@ -87,7 +87,8 @@ class KeyEvent : public UIEvent {
         modifier_alt_pressed_(modifier_alt_pressed),
         modifier_capital_pressed_(modifier_capital_pressed),
         scan_code_(scan_code),
-        extended_(extended) {}
+        extended_(extended),
+        system_key_(system_key) {}
   ~KeyEvent() override = default;
 
   bool is_handled() const { return handled_; }
@@ -102,6 +103,7 @@ class KeyEvent : public UIEvent {
   bool prev_state() const { return prev_state_; }
   uint8_t scan_code() const { return scan_code_; }
   bool extended() const { return extended_; }
+  bool is_system_key() const { return system_key_; }
 
   bool is_shift_pressed() const { return modifier_shift_pressed_; }
   bool is_ctrl_pressed() const { return modifier_ctrl_pressed_; }
@@ -122,6 +124,7 @@ class KeyEvent : public UIEvent {
   bool modifier_alt_pressed_ = false;
   uint8_t scan_code_ = 0;
   bool extended_ = false;
+  bool system_key_ = false;
 };
 
 class MouseEvent : public UIEvent {

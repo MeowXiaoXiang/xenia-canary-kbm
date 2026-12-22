@@ -32,6 +32,7 @@ class WindowListener {
 
   virtual void OnGotFocus(UISetupEvent& e) {}
   virtual void OnLostFocus(UISetupEvent& e) {}
+  virtual void OnMouseCaptureLost(UIEvent& e) {}
 
   virtual void OnFileDrop(FileDropEvent& e) {}
   virtual void OnUsbDeviceChanged(bool is_arrival) {}
@@ -40,6 +41,8 @@ class WindowListener {
 class WindowInputListener {
  public:
   virtual ~WindowInputListener() = default;
+
+  virtual bool AcceptsSystemKeys() const { return false; }
 
   virtual void OnKeyDown(KeyEvent& e) {}
   virtual void OnKeyUp(KeyEvent& e) {}

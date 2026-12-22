@@ -87,7 +87,10 @@ Regular controller bindings also support the `_` (lowercase) and `^`
 (uppercase) case prefixes. `Key.K` and `Ctrl+Key.K` may both activate when
 Ctrl+K is held. Bare key names and Windows virtual-key tokens such as `VK_*`
 and `0xNN` are rejected. The mouse capture hotkey accepts one keyboard key
-or chord, or an empty binding to disable it. The upstream `keybind_*` fields
+or chord, or an empty binding to disable it. Capture hotkeys match exact
+modifier combinations. New assignments reject reserved Xenia and Windows
+shortcuts. An explicitly different chord can override the host's broader
+key match, such as Shift+F6 while a title is running. The upstream `keybind_*` fields
 in Xenia's main configuration belong to the separate keyboard driver.
 
 ## Input report format
@@ -280,7 +283,14 @@ verify native Windows event ordering or a game's camera response.
 | Capture toggle | Move the mouse while repeatedly capturing and releasing with F8. | Cursor visibility and clipping match capture state; old movement does not reappear after capture resumes. |
 | Rapid focus restore | With F8 capture active, Alt+Tab away and immediately return; repeat with a pause and in windowed/fullscreen modes. Toggle capture off with F8 and repeat. | While captured, the cursor is hidden and motion still works. With capture released, the cursor remains available. No visible cursor jitters around the window center after focus returns. |
 | Host dialogs | Open and close settings while moving or holding a control; repeat with another host dialog. | Guest input is suspended, the cursor is available, and closing the last dialog restores requested capture without stale input. |
+| Idle overlay wake-up | Enable the KBM overlay, restart without loading a game, then open, close and reopen KBM settings and F6 post-processing settings. Trigger a host notification while idle. | Only the KBM settings window shows an overlay preview while idle. Each dialog and notification appears and disappears without waiting for a guest frame. Closing the last dialog restores input and removes its image from the display. |
+| Overlay title transitions | With the saved overlay enabled, launch and stop a game, try an invalid launch, and switch executables. Repeat with KBM settings open and discard draft overlay changes. | A successful launch enables the saved overlay; stopping or failing to launch removes it unless settings are open. The settings preview follows the draft, and closing settings restores the saved preference. No previous title statistics remain. |
+| Other host windows | Open controller hotkey help or use a physical controller to select a recent title while KBM settings contain draft edits. Close the additional dialog. | The KBM settings and draft remain open, input stays suspended, and the overlay follows the settings preview. |
 | Binding capture | Capture a key, mouse button, and modifier chord; cancel capture with Escape. | Correct binding names, working cancellation, and no unintended controller input while the dialog is open. |
+| Keyboard shortcut ownership | In a game, assign Shift+F6 to a controller button. Press F6 and Shift+F6 separately. Attempt to bind F6 alone, then try another key. | F6 opens display settings; Shift+F6 controls the game; reserved shortcut capture remains waiting. Alt+Tab and Alt+F4 retain Windows behavior. |
+| Guest dialog cancellation | Open a game-requested sign-in, message box or keyboard dialog, then stop the title. Relaunch the same game and another game. | The old modal disappears, input resumes and old completion or delayed notifications do not affect the next title. |
+| Natural title exit | Run a title that returns from its main thread. Repeat after stopping and immediately reopening a title. | The finished execution is cleaned up; a queued exit from the old execution cannot stop the new title. |
+| Recent title selection | Use controller hotkeys to change the selected recent title while KBM settings contain a draft. | Only the recent-title popup is replaced; the KBM draft stays open. |
 | Capture hotkey binding | Start capturing the hotkey, click a mouse button, then press a keyboard key or chord. | Mouse buttons do not finish the hotkey capture; the supported keyboard input does. Regular controller bindings still accept mouse buttons. |
 | Unsupported binding key | While capturing a controller binding, press an unsupported key, then a supported key. | Capture keeps waiting after the unsupported key; the original binding is not silently cleared. |
 | Save and cancel | Edit a setting, save it, reopen, then edit and cancel. | Draft edits affect preview only; cancellation retains the last successfully activated settings. |
@@ -333,7 +343,7 @@ The settings page reports write failures. Stop requests publication
 asynchronously, while Cancel discards an active recording. A report already
 being saved is allowed to finish.
 Shutdown waits for an accepted report to finish and discards an unfinished
-recording. The Windows application explicitly shuts down sampling before its
+recording. Normal Windows application exit explicitly shuts down sampling before its
 quick-exit path, which bypasses ordinary driver destruction. Frame-time
 comparisons during gameplay remain useful because moving work off the input
 thread does not eliminate all CPU and storage contention.
@@ -347,6 +357,19 @@ append or transfer ownership; the worker releases that mutex before report work
 and never accesses the driver, UI, or emulator global critical region.
 Manual Stop briefly takes the input region to keep the recording cutoff ordered
 with an in-flight poll; report processing still occurs entirely on the worker.
+
+A title stop or executable switch seals the current report before clearing
+input state. The next title does not enter that report or start a new recording
+automatically. The writer remains available for later sessions. Fatal errors
+can bypass normal shutdown; report completion is not guaranteed on those paths.
+
+Title changes clear held keys, pending mouse counts, estimator history and
+recent diagnostics without replacing the driver or changing host-dialog
+suspension. Native capture stays released during the transition. Automatic
+switches retain the F8 request; successful launch restores capture subject to
+focus and host-dialog suspension. Manual stops and failed launches discard
+the request. An open KBM settings dialog keeps its draft while other title
+dialogs are removed.
 
 ## Build
 
@@ -449,6 +472,13 @@ the merge base with `upstream/canary_experimental` and identifies the upstream
 revision integrated into the build. The Help menu opens each commit. Windows
 archives use the `kbm-<12-character fork commit>` release tag.
 
-`xenia-build.py` records both values in `build/version.h`. After integrating an
-upstream update, rebuild and compare the displayed upstream base with
+CMake records both values in `build/version.h`, including builds started outside
+`xb`. After integrating an upstream update, rebuild and compare the displayed upstream base with
 `git merge-base HEAD upstream/canary_experimental`.
+
+Build-tool tests cover version generation with newer unmerged upstream commits,
+missing upstream references, source archives, detached HEAD and PR builds:
+
+```powershell
+python -m unittest discover -s tools/build -p "*test.py"
+```

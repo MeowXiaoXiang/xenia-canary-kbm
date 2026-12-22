@@ -317,6 +317,9 @@ void Presenter::PaintFromUIThread(bool force_paint) {
   if (paint_mode_ != PaintMode::kNone) {
     SetPaintModeFromUIThread(GetDesiredPaintModeFromUIThread(true));
   }
+  if (draw_ui != !ui_drawers_.empty()) {
+    UpdateUITicksNeededFromUIThread();
+  }
   is_in_ui_thread_paint_ = false;
 
   // Check if the device has been lost. There's no point in requesting repaint
@@ -1450,6 +1453,7 @@ void Presenter::HandleUIDrawersChangeFromUIThread(bool drawers_were_empty) {
   // The coarse painting availability (and thus the availability of `window_`,
   // which is required for the paint mode to be anything else than kNone) has
   // already been checked above.
+  ui_thread_paint_requested_.store(true, std::memory_order_relaxed);
   ForceUIThreadPaintTick();
   window_->RequestPaint();
 }

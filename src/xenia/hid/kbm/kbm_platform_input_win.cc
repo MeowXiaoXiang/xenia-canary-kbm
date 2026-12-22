@@ -21,18 +21,30 @@ KbmPlatformInput::KbmPlatformInput(ui::Window& window, Callbacks callbacks)
     : window_(window),
       callbacks_(std::move(callbacks)),
       window_listener_(*this),
-      last_center_time_(std::chrono::steady_clock::now()) {
-  window_.AddListener(&window_listener_);
-}
+      last_center_time_(std::chrono::steady_clock::now()) {}
 
 KbmPlatformInput::~KbmPlatformInput() {
   // KbmInputDriver performs its explicit shutdown while its callback targets
   // still exist. Do not invoke callbacks again during member destruction.
   callbacks_ = {};
+  DetachWindowListener();
   capture_requested_ = false;
   ReleaseCapture();
   UnregisterRawMouse();
-  window_.RemoveListener(&window_listener_);
+}
+
+void KbmPlatformInput::AttachWindowListener() {
+  if (!window_listener_attached_) {
+    window_.AddListener(&window_listener_);
+    window_listener_attached_ = true;
+  }
+}
+
+void KbmPlatformInput::DetachWindowListener() {
+  if (window_listener_attached_) {
+    window_.RemoveListener(&window_listener_);
+    window_listener_attached_ = false;
+  }
 }
 
 bool KbmPlatformInput::RegisterRawMouse(bool exclusive_capture,
@@ -69,12 +81,14 @@ bool KbmPlatformInput::RegisterRawMouse(bool exclusive_capture,
 }
 
 bool KbmPlatformInput::UnregisterRawMouse(bool preserve_gameplay) {
-  if (!raw_mouse_registered_) {
-    return true;
-  }
   if (!preserve_gameplay) {
     capture_requested_ = false;
-    ReleaseCapture();
+    if (capture_active_ || preview_capture_active_) {
+      ReleaseCapture();
+    }
+  }
+  if (!raw_mouse_registered_) {
+    return true;
   }
 
   RAWINPUTDEVICE raw_mouse_device = {};
@@ -115,7 +129,10 @@ bool KbmPlatformInput::BeginPreviewCapture() {
   window_.SetCursorVisibility(ui::Window::CursorVisibility::kHidden);
   if (GetCapture() != static_cast<ui::Win32Window*>(&window_)->hwnd() ||
       !UpdateClipRectangle()) {
-    ClipCursor(nullptr);
+    if (!ClipCursor(nullptr)) {
+      XELOGW("kbm: failed to release cursor clipping, error {}.",
+             GetLastError());
+    }
     window_.SetCursorVisibility(previous_cursor_visibility_);
     window_.ReleaseMouse();
     RestorePreviewRegistration();
@@ -132,7 +149,9 @@ void KbmPlatformInput::EndPreviewCapture() {
   if (!preview_capture_active_.exchange(false)) {
     return;
   }
-  ClipCursor(nullptr);
+  if (!ClipCursor(nullptr)) {
+    XELOGW("kbm: failed to release cursor clipping, error {}.", GetLastError());
+  }
   window_.SetCursorVisibility(previous_cursor_visibility_);
   window_.ReleaseMouse();
   if (!RestorePreviewRegistration()) {
@@ -141,15 +160,19 @@ void KbmPlatformInput::EndPreviewCapture() {
 }
 
 bool KbmPlatformInput::RestorePreviewRegistration() {
-  if (preview_restore_registration_ && RegisterRawMouse(false, false)) {
+  return preview_restore_registration_ ? RestoreForegroundRegistration(false)
+                                       : UnregisterRawMouse(true);
+}
+
+bool KbmPlatformInput::RestoreForegroundRegistration(bool reset_gameplay) {
+  if (RegisterRawMouse(false, reset_gameplay)) {
     return true;
   }
-  const bool removed = UnregisterRawMouse(true);
-  if (preview_restore_registration_) {
-    XELOGE("kbm: could not restore foreground Raw Input after preview.");
-    return false;
-  }
-  return removed;
+  // If normal registration cannot be restored, at least stop suppressing
+  // legacy mouse input. A later capture request can register again.
+  UnregisterRawMouse(true);
+  XELOGE("kbm: could not restore foreground Raw Input.");
+  return false;
 }
 
 void KbmPlatformInput::SetInputSuspended(bool suspended) {
@@ -165,7 +188,7 @@ void KbmPlatformInput::SetInputSuspended(bool suspended) {
 }
 
 void KbmPlatformInput::ApplyCapture() {
-  if (!capture_requested_ || capture_active_ || !raw_mouse_registered_ ||
+  if (!capture_requested_ || capture_active_ || preview_capture_active_ ||
       input_suspended_ || !window_.HasFocus()) {
     return;
   }
@@ -191,10 +214,13 @@ void KbmPlatformInput::ApplyCapture() {
   window_.SetCursorVisibility(ui::Window::CursorVisibility::kHidden);
   if (GetCapture() != static_cast<ui::Win32Window*>(&window_)->hwnd() ||
       !UpdateClipRectangle()) {
-    ClipCursor(nullptr);
+    if (!ClipCursor(nullptr)) {
+      XELOGW("kbm: failed to release cursor clipping, error {}.",
+             GetLastError());
+    }
     window_.SetCursorVisibility(previous_cursor_visibility_);
     window_.ReleaseMouse();
-    RegisterRawMouse(false);
+    RestoreForegroundRegistration(true);
     XELOGW("kbm: Raw Input mouse capture was not activated.");
     return;
   }
@@ -211,17 +237,21 @@ void KbmPlatformInput::ReleaseCapture() {
     return;
   }
   const bool was_active = capture_active_.exchange(false);
-  // Do this after native state changes, so motion queued before release can
-  // never become the first sample after a later capture restore.
+  // Invalidate pending motion after marking gameplay capture inactive.
   ResetRawMouseMotion();
   if (!was_active) {
+    if (raw_mouse_registered_ && raw_mouse_registration_flags_) {
+      RestoreForegroundRegistration(true);
+    }
     return;
   }
 
-  ClipCursor(nullptr);
+  if (!ClipCursor(nullptr)) {
+    XELOGW("kbm: failed to release cursor clipping, error {}.", GetLastError());
+  }
   window_.SetCursorVisibility(previous_cursor_visibility_);
   window_.ReleaseMouse();
-  RegisterRawMouse(false);
+  RestoreForegroundRegistration(true);
   if (callbacks_.reset_mouse_buttons) {
     callbacks_.reset_mouse_buttons();
   }
@@ -232,9 +262,6 @@ void KbmPlatformInput::ReleaseCapture() {
 void KbmPlatformInput::RefreshCapture() {
   if (preview_capture_active_) {
     const auto hwnd = static_cast<ui::Win32Window*>(&window_)->hwnd();
-    if (GetCapture() != hwnd) {
-      SetCapture(hwnd);
-    }
     if (!input_suspended_ || !window_.HasFocus() || GetCapture() != hwnd ||
         !RegisterRawMouse(true, false) || !UpdateClipRectangle()) {
       EndPreviewCapture();
@@ -243,48 +270,16 @@ void KbmPlatformInput::RefreshCapture() {
     }
     return;
   }
-  if (!capture_requested_) {
-    return;
-  }
   if (!capture_active_) {
     ApplyCapture();
     return;
   }
-  if (!raw_mouse_registered_ || input_suspended_ || !window_.HasFocus()) {
-    return;
-  }
-
-  auto* win32_window = static_cast<ui::Win32Window*>(&window_);
-  HWND hwnd = win32_window->hwnd();
-  if (!hwnd) {
-    return;
-  }
-
-  bool repaired_native_capture = false;
-  if (GetCapture() != hwnd) {
-    SetCapture(hwnd);
-    if (GetCapture() != hwnd) {
-      XELOGW("kbm: failed to restore Win32 mouse capture, error {}.",
-             GetLastError());
-      ReleaseCapture();
-      return;
-    }
-    repaired_native_capture = true;
-  }
-
-  if (!RegisterRawMouse(true)) {
-    XELOGW(
-        "kbm: failed to restore exclusive Raw Input registration; releasing "
-        "mouse capture.");
+  const auto hwnd = static_cast<ui::Win32Window*>(&window_)->hwnd();
+  if (!capture_requested_ || input_suspended_ || !window_.HasFocus() ||
+      GetCapture() != hwnd || !RegisterRawMouse(true) ||
+      !UpdateClipRectangle()) {
     ReleaseCapture();
-    return;
-  }
-  window_.SetCursorVisibility(ui::Window::CursorVisibility::kHidden);
-  if (!UpdateClipRectangle()) {
-    return;
-  }
-  if (repaired_native_capture) {
-    XELOGI("kbm: restored Win32 mouse capture after a host window change.");
+    XELOGW("kbm: Raw Input capture interrupted; cursor released.");
   }
 }
 
@@ -314,6 +309,15 @@ void KbmPlatformInput::WindowListener::OnLostFocus(ui::UISetupEvent&) {
   platform_.ReleaseCapture();
   if (platform_.callbacks_.reset_input_state) {
     platform_.callbacks_.reset_input_state();
+  }
+}
+
+void KbmPlatformInput::WindowListener::OnMouseCaptureLost(ui::UIEvent&) {
+  if (platform_.preview_capture_active_) {
+    platform_.EndPreviewCapture();
+    platform_.preview_capture_failed_ = true;
+  } else if (platform_.capture_active_) {
+    platform_.ReleaseCapture();
   }
 }
 

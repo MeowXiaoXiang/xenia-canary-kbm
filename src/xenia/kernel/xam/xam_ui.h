@@ -45,6 +45,9 @@ struct ProfileContentLabels {
   const char* assigned_to_slot = "Assigned to slot: {}\n";
   const char* not_signed_in = "Profile is not signed in";
 };
+// Gamerpic fallback: the gamertag's initial on a xuid-coloured tile.
+void xeDrawProfileTile(ImDrawList* draw_list, ImVec2 position, float size,
+                       uint64_t xuid, const std::string& gamertag);
 
 bool xeDrawProfileContent(xe::ui::ImGuiDrawer* imgui_drawer,
                           const uint64_t xuid, const uint8_t user_index,

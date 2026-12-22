@@ -83,6 +83,7 @@ class KbmConfigDialog final : public ui::ImGuiDialog {
   bool sampling_failed_ = false;
   std::string* binding_capture_target_ = nullptr;
   bool binding_capture_append_ = false;
+  bool binding_capture_conflict_ = false;
   int binding_capture_index_ = -1;
 };
 

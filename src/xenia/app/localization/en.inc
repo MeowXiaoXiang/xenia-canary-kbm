@@ -7,6 +7,14 @@ XE_LOCALIZATION_STRING(kMenuInstallContent, "Install Content...")
 XE_LOCALIZATION_STRING(kMenuCreate, "Create")
 XE_LOCALIZATION_STRING(kMenuExtract, "Extract")
 XE_LOCALIZATION_STRING(kMenuClose, "Close")
+XE_LOCALIZATION_STRING(kMenuStopGame, "&Stop Game")
+XE_LOCALIZATION_STRING(kTitleExited, "Title Exited")
+XE_LOCALIZATION_STRING(kTitleExitedMessage,
+                       "The title exited to the dashboard.")
+XE_LOCALIZATION_STRING(kNextTitleLaunchFailed, "Launch Failed")
+XE_LOCALIZATION_STRING(kNextTitleLaunchFailedMessage,
+                       "The title requested another executable that could not "
+                       "be launched.")
 XE_LOCALIZATION_STRING(kMenuShowContentDirectory, "Show content directory...")
 XE_LOCALIZATION_STRING(kMenuExit, "E&xit")
 XE_LOCALIZATION_STRING(kMenuProfile, "&Profile")
@@ -65,6 +73,12 @@ XE_LOCALIZATION_STRING(
     "There is no profile available! You will not be able to save without "
     "one.\n\nWould you like to create one?")
 XE_LOCALIZATION_STRING(kProfileCreate, "Create Profile")
+XE_LOCALIZATION_STRING(kProfileGamertag, "Gamertag")
+XE_LOCALIZATION_STRING(kProfileGamertagHint, "Enter a gamertag")
+XE_LOCALIZATION_STRING(
+    kProfileGamertagRules,
+    "Up to 15 letters, numbers and single spaces, starting with a letter.")
+XE_LOCALIZATION_STRING(kProfileCreateCancel, "Cancel")
 XE_LOCALIZATION_STRING(kProfileCreateMigrate, "Create profile & migrate data")
 XE_LOCALIZATION_STRING(kProfileOpenMenu, "Open profile menu")
 XE_LOCALIZATION_STRING(kProfileNoProfiles, "No profiles found!")
@@ -231,6 +245,9 @@ XE_LOCALIZATION_STRING(
     "without a backup; Cancel leaves it untouched.")
 XE_LOCALIZATION_STRING(kKbmUnbound, "Unbound")
 XE_LOCALIZATION_STRING(kKbmBindEscape, "Bind Escape")
+XE_LOCALIZATION_STRING(
+    kKbmHostShortcutConflict,
+    "Reserved shortcut. Choose another key or modifier combination.")
 XE_LOCALIZATION_STRING(kKbmCancelCapture, "Cancel capture")
 XE_LOCALIZATION_STRING(
     kKbmSnapshot, "Last gameplay mouse sample (paused while settings are open)")

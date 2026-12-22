@@ -36,6 +36,9 @@ class KbmPlatformInput final {
   KbmPlatformInput(ui::Window& window, Callbacks callbacks);
   ~KbmPlatformInput();
 
+  void AttachWindowListener();
+  void DetachWindowListener();
+
   bool RegisterRawMouse(bool exclusive_capture = false,
                         bool reset_gameplay = true);
   bool UnregisterRawMouse(bool preserve_gameplay = false);
@@ -69,6 +72,7 @@ class KbmPlatformInput final {
     void OnResize(ui::UISetupEvent& e) override;
     void OnGotFocus(ui::UISetupEvent& e) override;
     void OnLostFocus(ui::UISetupEvent& e) override;
+    void OnMouseCaptureLost(ui::UIEvent& e) override;
 
    private:
     KbmPlatformInput& platform_;
@@ -76,6 +80,7 @@ class KbmPlatformInput final {
 
   bool UpdateClipRectangle();
   bool RestorePreviewRegistration();
+  bool RestoreForegroundRegistration(bool reset_gameplay);
   bool CenterCursor();
   void NotifyCaptureState(bool active);
   void ResetRawMouseMotion();
@@ -83,6 +88,7 @@ class KbmPlatformInput final {
   ui::Window& window_;
   Callbacks callbacks_;
   WindowListener window_listener_;
+  bool window_listener_attached_ = false;
   std::chrono::steady_clock::time_point last_center_time_;
   ui::Window::CursorVisibility previous_cursor_visibility_ =
       ui::Window::CursorVisibility::kVisible;

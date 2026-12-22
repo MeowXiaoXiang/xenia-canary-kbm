@@ -94,6 +94,11 @@ class EmulatorWindow {
 #endif  // XE_PLATFORM_WIN32
 
   xe::X_STATUS RunTitle(const std::filesystem::path& path_to_file);
+  // Replaces the exited title with the one it requested through XAM.
+  xe::X_STATUS LaunchNextTitle();
+  // Cleans up after a title that exited to the dashboard, leaving Xenia open.
+  void ExitToDashboard();
+  void HandleTitleExit(const Emulator::TitleExit& exit);
   void UpdateTitle();
   void SetFullscreen(bool fullscreen);
   void ToggleFullscreen();
@@ -101,7 +106,7 @@ class EmulatorWindow {
 
   void TakeScreenshot();
   void ExportScreenshot(const xe::ui::RawImage& image);
-  void SaveImage(const std::filesystem::path& path,
+  bool SaveImage(const std::filesystem::path& path,
                  const xe::ui::RawImage& image);
 
   void ToggleProfilesConfigDialog();
@@ -164,6 +169,11 @@ class EmulatorWindow {
     void OnFileDrop(ui::FileDropEvent& e) override;
 
     void OnKeyDown(ui::KeyEvent& e) override;
+#if XE_PLATFORM_WIN32
+    bool AcceptsSystemKeys() const override { return true; }
+    void OnKeyUp(ui::KeyEvent& e) override;
+    void OnKeyChar(ui::KeyEvent& e) override;
+#endif
 
     void OnMouseDown(ui::MouseEvent& e) override;
     void OnMouseUp(ui::MouseEvent& e) override;
@@ -276,6 +286,11 @@ class EmulatorWindow {
   void OnMouseUp(const ui::MouseEvent& e);
   void FileOpen();
   void FileClose();
+  void ClearLoaderData();
+#if XE_PLATFORM_WIN32
+  void BeginKbmTitleTransition();
+  void EndKbmTitleTransition(bool launched);
+#endif
   void InstallContent();
   void ExtractZarchive();
   void CreateZarchive();
@@ -314,7 +329,7 @@ class EmulatorWindow {
   void AddRecentlyLaunchedTitle(std::filesystem::path path_to_file,
                                 std::string title_name);
 
-  void ClearDialogs();
+  void ClearDialogs(bool keep_kbm_dialog = false);
 
   void OnFrameRateUpdated();
   void ToggleFrameRateOverlay();
@@ -340,6 +355,7 @@ class EmulatorWindow {
   std::unique_ptr<DisplayConfigDialog> display_config_dialog_;
 #if XE_PLATFORM_WIN32
   std::unique_ptr<KbmConfigDialog> kbm_config_dialog_;
+  bool kbm_title_active_ = false;
 #endif  // XE_PLATFORM_WIN32
   std::unique_ptr<ConsoleSettingsDialog> console_settings_dialog_;
   std::unique_ptr<ContentListDialog> content_list_dialog_;
@@ -349,6 +365,7 @@ class EmulatorWindow {
 
   std::unique_ptr<XMPConfigDialog> xmp_config_dialog_;
 
+  std::shared_ptr<void> recent_title_dialog_owner_ = std::make_shared<int>(0);
   std::vector<RecentTitleEntry> recently_launched_titles_;
 };
 

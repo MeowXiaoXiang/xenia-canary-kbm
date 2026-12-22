@@ -17,14 +17,31 @@ namespace kernel {
 namespace xam {
 namespace ui {
 
+struct CreateProfileLabels {
+  const char* title = "Create Profile";
+  const char* gamertag = "Gamertag";
+  const char* gamertag_hint = "Enter a gamertag";
+  const char* gamertag_rules =
+      "Up to 15 letters, numbers and single spaces, starting with a letter.";
+  const char* create = "Create";
+  const char* cancel = "Cancel";
+};
+
+struct CreateProfileUIArgs {
+  CreateProfileLabels labels;
+  bool dialog_open = false;
+  bool migration = false;
+  char gamertag[16] = {};
+  bool valid_gamertag = false;
+};
+
 class CreateProfileUI final : public XamDialog {
  public:
   CreateProfileUI(xe::ui::ImGuiDrawer* imgui_drawer, Emulator* emulator,
-                  bool with_migration = false)
-      : XamDialog(imgui_drawer),
-        emulator_(emulator),
-        migration_(with_migration) {
-    memset(gamertag_, 0, sizeof(gamertag_));
+                  bool with_migration = false, CreateProfileLabels labels = {})
+      : XamDialog(imgui_drawer), emulator_(emulator) {
+    create_profile_args_.migration = with_migration;
+    create_profile_args_.labels = labels;
   }
 
   ~CreateProfileUI() = default;
@@ -32,12 +49,14 @@ class CreateProfileUI final : public XamDialog {
  private:
   void OnDraw(ImGuiIO& io) override;
 
-  bool has_opened_ = false;
-  bool migration_ = false;
-  char gamertag_[16] = "";
-  bool valid_gamertag_ = false;
   Emulator* emulator_;
+  CreateProfileUIArgs create_profile_args_ = {};
 };
+
+void CreateProfileFromArgs(Emulator* emulator, CreateProfileUIArgs& args);
+
+bool xeDrawCreateProfile(xe::ui::ImGuiDrawer* imgui_drawer, Emulator* emulator,
+                         CreateProfileUIArgs& args);
 
 }  // namespace ui
 }  // namespace xam
